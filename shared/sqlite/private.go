@@ -15,6 +15,18 @@ import (
 // directory ACL; POSIX mode bits cannot establish Windows privacy. Trusted parent
 // directories are required; this check is not a sandbox against local races.
 func OpenPrivate(ctx context.Context, filename string) (*sql.DB, error) {
+	return openPrivate(ctx, filename, "FULL")
+}
+
+// OpenPrivateFast is OpenPrivate without a disk flush per commit. The
+// database stays consistent and commits survive a process crash, but the most
+// recent ones may be lost if the machine loses power. Use it only where
+// replaying that work is acceptable, such as a client-side work queue.
+func OpenPrivateFast(ctx context.Context, filename string) (*sql.DB, error) {
+	return openPrivate(ctx, filename, "NORMAL")
+}
+
+func openPrivate(ctx context.Context, filename, synchronous string) (*sql.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -35,5 +47,5 @@ func OpenPrivate(ctx context.Context, filename string) (*sql.DB, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("inspect database: %w", err)
 	}
-	return Open(ctx, filename)
+	return open(ctx, filename, synchronous)
 }

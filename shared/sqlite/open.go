@@ -19,6 +19,10 @@ import (
 // Callers own Close and must place the database on a local filesystem supporting
 // SQLite locking. The filename is a path, not a SQLite URI or DSN.
 func Open(ctx context.Context, filename string) (*sql.DB, error) {
+	return open(ctx, filename, "FULL")
+}
+
+func open(ctx context.Context, filename, synchronous string) (*sql.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -56,7 +60,7 @@ func Open(ctx context.Context, filename string) (*sql.DB, error) {
 		"_busy_timeout": {"5000"},
 		"_foreign_keys": {"on"},
 		"_journal_mode": {"WAL"},
-		"_synchronous":  {"FULL"},
+		"_synchronous":  {synchronous},
 		"_cache_size":   {"-2048"},
 		"_txlock":       {"immediate"},
 	}

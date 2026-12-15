@@ -27,7 +27,9 @@ var migrations = []sqlite.Migration{{Version: 1, SQL: initialSchema}, {Version: 
 // Open requires an existing private application directory. Windows callers must
 // provision a user-only ACL. Startup does not create directories or repair access.
 func Open(ctx context.Context, dir string) (*sql.DB, error) {
-	db, err := sqlite.OpenPrivate(ctx, filepath.Join(dir, Filename))
+	// The queue commits several times per transferred file. After a power
+	// loss the last few transfers are repeated rather than every commit flushed.
+	db, err := sqlite.OpenPrivateFast(ctx, filepath.Join(dir, Filename))
 	if err != nil {
 		return nil, err
 	}

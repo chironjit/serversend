@@ -300,7 +300,7 @@ func (s *Service) PutChunk(ctx context.Context, account, upload protocol.ID, ind
 	// unacknowledged cannot write over bytes another request acknowledged.
 	release, busy := s.claimWriter(upload, index)
 	if busy {
-		return api.ChunkAcknowledgement{}, false, api.Error{Code: api.Conflict, Message: "This chunk is already being received; retry shortly"}
+		return api.ChunkAcknowledgement{}, false, api.Error{Code: api.Unavailable, Message: "This chunk is already being received; retry shortly", RetryAfterSeconds: 1}
 	}
 	defer release()
 	existing, err := s.repo.StoredChunk(ctx, account, upload, index)

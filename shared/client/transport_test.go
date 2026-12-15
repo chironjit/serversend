@@ -336,3 +336,54 @@ func TestCertificateProbeUsesQUICWithoutTCP(t *testing.T) {
 		t.Fatal("wrong QUIC certificate")
 	}
 }
+
+// One aborted request must leave the other transfers sharing its connection
+// running, and later requests must reuse that connection.
+func TestFailedRequestKeepsSharedConnection(t *testing.T) {
+	var mu sync.Mutex
+	connections := map[string]bool{}
+	started, release := make(chan struct{}), make(chan struct{})
+	tcp, _ := dualTransportFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		connections[r.RemoteAddr] = true
+		mu.Unlock()
+		switch r.Header.Get("Test") {
+		case "abort":
+			panic(http.ErrAbortHandler)
+		case "slow":
+			close(started)
+			<-release
+		}
+		testPasswordResponse(w)
+	}), false)
+	c, err := NewWithOptions(tcp.URL, fingerprint(tcp.Certificate()), TransportOptions{PreferHTTP3: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	send := func(kind string) error {
+		response, err := c.do(ctx, call{method: "POST", path: "/auth/password", header: http.Header{"Test": {kind}}})
+		if err == nil {
+			response.Body.Close()
+		}
+		return err
+	}
+	slow := make(chan error, 1)
+	go func() { slow <- send("slow") }()
+	<-started
+	if err := send("abort"); err == nil {
+		t.Fatal("aborted request unexpectedly succeeded")
+	}
+	close(release)
+	if err := <-slow; err != nil {
+		t.Fatalf("a neighbouring request was interrupted: %v", err)
+	}
+	if err := send(""); err != nil {
+		t.Fatal(err)
+	}
+	if len(connections) != 1 {
+		t.Fatalf("connections: %d", len(connections))
+	}
+}

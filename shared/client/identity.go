@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -110,9 +111,19 @@ func (v *identityVerifier) verify(ctx context.Context, origin string, conn http.
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
+		// A busy or draining server is retried, not reported as a trust problem.
+		if failure, e := api.DecodeError(io.LimitReader(response.Body, api.MaxEventBytes)); e == nil && failure.Retryable() {
+			return failure
+		}
 		return errors.New("server identity verification failed; repair the connection before signing in")
 	}
-	proof, err := api.DecodeIdentityProof(io.LimitReader(response.Body, api.MaxEventBytes+1))
+	// A proof cut short by a timeout or a dropped connection says nothing about
+	// who the server is: report it as the transport failure it is.
+	raw, err := io.ReadAll(io.LimitReader(response.Body, api.MaxEventBytes+1))
+	if err != nil {
+		return fmt.Errorf("reading server identity proof: %w", err)
+	}
+	proof, err := api.DecodeIdentityProof(bytes.NewReader(raw))
 	if err != nil {
 		return ErrIdentityChanged
 	}
@@ -124,7 +135,12 @@ func (v *identityVerifier) verify(ctx context.Context, origin string, conn http.
 	if err != nil {
 		return err
 	}
-	if err = proof.Verify(challenge, trusted, state.PeerCertificates[0].Raw, exporter, time.Now()); err != nil {
+	now := time.Now()
+	if err = proof.Verify(challenge, trusted, state.PeerCertificates[0].Raw, exporter, now); err != nil {
+		// Otherwise valid, but outside its time window: the clocks disagree.
+		if proof.Verify(challenge, trusted, state.PeerCertificates[0].Raw, exporter, time.Unix(proof.IssuedAt, 0)) == nil {
+			return fmt.Errorf("this computer's clock and the server's differ by about %s; correct them and try again", now.Sub(time.Unix(proof.IssuedAt, 0)).Abs().Round(time.Second))
+		}
 		return ErrIdentityChanged
 	}
 	v.trust.Identity = trusted

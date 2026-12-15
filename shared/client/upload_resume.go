@@ -318,13 +318,25 @@ func (c *Client) sendCheckpointChunk(ctx context.Context, file *os.File, buffer 
 	if hex.EncodeToString(sum[:]) != string(chunk.SHA256) {
 		return ErrSourceChanged
 	}
+	// Servers before the busy-chunk fix answer a retry that overtakes its own
+	// interrupted request with a conflict. Retry it here like a busy server;
+	// a real conflict (different bytes at this index) persists and is returned.
+	var conflict error
 	err := retryTransfer(ctx, func() error {
 		response, e := c.do(ctx, call{method: "PUT", path: "/uploads/" + string(checkpoint.UploadID) + "/chunks/" + strconv.FormatInt(index, 10), token: c.token(), header: http.Header{api.ChunkDigestHeader: {string(chunk.SHA256)}, "Content-Type": {"application/octet-stream"}}, body: data})
 		if e == nil {
 			response.Body.Close()
 		}
+		var failure api.Error
+		if conflict = nil; errors.As(e, &failure) && failure.Code == api.Conflict {
+			conflict = e
+			return api.Error{Code: api.Unavailable, Message: failure.Message, RetryAfterSeconds: 1}
+		}
 		return e
 	})
+	if conflict != nil && ctx.Err() == nil {
+		return conflict
+	}
 	if err != nil {
 		return err
 	}

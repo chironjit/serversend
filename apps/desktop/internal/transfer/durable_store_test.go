@@ -347,3 +347,55 @@ func TestDurableBatchDirection(t *testing.T) {
 		t.Fatalf("batches=%+v err=%v", batches, err)
 	}
 }
+
+// A worker that claims a small upload takes the small uploads queued after it
+// in the same job, within the group's file and byte limits, and nothing else.
+func TestSmallUploadsAreClaimedTogether(t *testing.T) {
+	s, scope := queueFixture(t)
+	tasks := []durableTask{
+		{Kind: "upload", Name: "lead", Total: 10, Payload: durablePayload{Path: "lead"}},
+		{Kind: "upload", Name: "small", Total: 20, Payload: durablePayload{Path: "small"}},
+		{Kind: "upload", Name: "large", Total: 2 << 20, Payload: durablePayload{Path: "large"}},
+		{Kind: "scan_upload", Name: "folder", Payload: durablePayload{Path: "folder"}},
+		{Kind: "upload", Name: "busy", Total: 5, Payload: durablePayload{Path: "busy"}},
+		{Kind: "upload", Name: "half", Total: 1 << 20, Payload: durablePayload{Path: "half"}},
+	}
+	for i := range 8 {
+		name := fmt.Sprintf("fill%d", i)
+		tasks = append(tasks, durableTask{Kind: "upload", Name: name, Total: 1 << 20, Payload: durablePayload{Path: name}})
+	}
+	if _, err := s.create(t.Context(), scope, "job", tasks); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.create(t.Context(), scope, "other job", []durableTask{{Kind: "upload", Name: "elsewhere", Total: 1, Payload: durablePayload{Path: "elsewhere"}}}); err != nil {
+		t.Fatal(err)
+	}
+	lead, err := s.claim(t.Context(), scope)
+	if err != nil || lead.Name != "lead" || !smallUpload(lead) {
+		t.Fatalf("lead: %+v %v", lead, err)
+	}
+	var busy int
+	if err = s.db.QueryRow(`SELECT id FROM transfer_tasks WHERE name='busy'`).Scan(&busy); err != nil {
+		t.Fatal(err)
+	}
+	group, err := s.claimSmall(t.Context(), lead, busy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := ""
+	for _, task := range group {
+		names += task.Name + " "
+	}
+	// 30 bytes, then seven whole mebibytes fit under the eight-mebibyte limit.
+	if names != "small half fill0 fill1 fill2 fill3 fill4 fill5 " {
+		t.Fatalf("group: %s", names)
+	}
+	var active int
+	if err = s.db.QueryRow(`SELECT count(*) FROM transfer_tasks WHERE state='active'`).Scan(&active); err != nil || active != len(group)+1 {
+		t.Fatalf("active: %d %v", active, err)
+	}
+	next, err := s.claim(t.Context(), scope)
+	if err != nil || next.Name != "elsewhere" {
+		t.Fatalf("job fairness: %+v %v", next, err)
+	}
+}

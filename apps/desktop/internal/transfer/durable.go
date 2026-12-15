@@ -28,6 +28,7 @@ type activeDurable struct {
 	private bool
 	batch   int
 	cancel  context.CancelFunc
+	grouped bool // claimed alongside another small upload by the same worker
 }
 type durableQueue struct {
 	cursor       int
@@ -157,7 +158,7 @@ func (q *durableQueue) work() {
 			exclude := make([]int, 0, len(q.active))
 			for id, active := range q.active {
 				exclude = append(exclude, id)
-				if active.scope == scope {
+				if active.scope == scope && !active.grouped {
 					count++
 				}
 				if active.private {
@@ -178,13 +179,30 @@ func (q *durableQueue) work() {
 			}
 		}
 		if chosen != nil {
+			tasks := []durableTask{task}
+			if smallUpload(task) {
+				exclude := make([]int, 0, len(q.active))
+				for id := range q.active {
+					exclude = append(exclude, id)
+				}
+				// Failing to extend the group only costs batching.
+				more, _ := q.store.claimSmall(q.manager.base(), task, exclude...)
+				tasks = append(tasks, more...)
+			}
 			ctx, cancel := context.WithCancel(q.manager.base())
-			q.active[task.ID] = activeDurable{scope: task.Scope, private: task.Payload.Private, batch: task.BatchID, cancel: cancel}
+			var group sync.WaitGroup
+			for i, t := range tasks {
+				taskCtx, cancelTask := context.WithCancel(ctx)
+				q.active[t.ID] = activeDurable{scope: t.Scope, private: t.Payload.Private, batch: t.BatchID, cancel: cancelTask, grouped: i > 0}
+				group.Go(func() { q.run(taskCtx, chosen, t) })
+			}
 			q.mu.Unlock()
-			q.run(ctx, chosen, task)
+			group.Wait()
 			cancel()
 			q.mu.Lock()
-			delete(q.active, task.ID)
+			for _, t := range tasks {
+				delete(q.active, t.ID)
+			}
 			q.mu.Unlock()
 			continue
 		}

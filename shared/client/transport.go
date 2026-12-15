@@ -165,7 +165,7 @@ func (t *adaptiveTransport) connect(ctx context.Context, fallback bool) (http.Ro
 		conn.Close()
 		return nil, errors.New("server did not negotiate HTTP/2 fallback")
 	}
-	transport := &http2.Transport{IdleConnTimeout: t.h2.IdleConnTimeout, MaxHeaderListSize: 16 << 10, StrictMaxConcurrentStreams: true}
+	transport := &http2.Transport{IdleConnTimeout: t.h2.IdleConnTimeout, MaxHeaderListSize: 16 << 10, StrictMaxConcurrentStreams: true, ReadIdleTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
 	client, err := transport.NewClientConn(conn)
 	if err == nil && t.authenticate != nil {
 		err = t.authenticate(ctx, t.origin, client, conn.(*tls.Conn).ConnectionState())
@@ -208,15 +208,19 @@ func (t *adaptiveTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return response, err
 	}
 	t.mu.Lock()
-	// Only change the connection that actually failed; another caller may
-	// already have established its replacement.
-	if conn == t.quicConn {
+	// One failed request must not abort every other transfer multiplexed on
+	// this connection. Replace it only when the connection itself is dead, or
+	// when QUIC stalled (HTTP/2 detects that itself with keep-alive pings).
+	// Another caller may already have established the replacement.
+	if conn == t.quicConn && (t.quicConn.Context().Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
 		t.quicConn = nil
 		t.fallback = true
 		closeConnection(conn)
 	} else if conn == t.tcpConn {
-		t.tcpConn = nil
-		closeConnection(conn)
+		if state := t.tcpConn.State(); state.Closed || state.Closing {
+			t.tcpConn = nil
+			closeConnection(conn)
+		}
 	}
 	t.mu.Unlock()
 	// A failed mutation may already have committed. Return its uncertainty

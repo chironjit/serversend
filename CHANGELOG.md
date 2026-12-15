@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Transfer reliability: one failed request no longer closes the connection shared by every other transfer (HTTP/2 keep-alive pings now detect a dead connection instead). A chunk retry that overtakes its own interrupted request is retried rather than failing the file; the server answers it as temporarily unavailable. An identity proof cut short by a timeout or dropped connection is a network error, and a clock difference is reported as such, instead of "the server identity does not match".
+
+- Desktop queue speed: claiming a task no longer slows as the queue grows (about 50 ms per file at 260,000 queued files, now well under 1 ms). A worker claims up to 64 small uploads (8 MiB) together so they share batch requests. The queue database no longer flushes to disk on every commit; after a power loss the last few transfers may be repeated, which can leave a duplicate version of those files.
+
 - Admin **Settings** shows the private HTTPS CA's SHA-256 fingerprint and a **Download CA certificate** button, so the CA no longer has to be copied from the config share. The startup log prints the same fingerprint for comparison. Servers using external certificates show that no private CA exists.
 
 - Desktop layout: a **Settings** page holds the bandwidth limit, "Show all signed-in servers", launch at login and **Quit ServerSend**. **Transfers** has a prominent **Pause/Resume all transfers** button and separate **Uploads** and **Downloads** cards; each upload or download expands into one-line file rows, five visible before scrolling. **Check for updates** moved to the window header and tray menu. Linux and Windows no longer show an in-window "ServerSend" menu bar; macOS keeps it in the system menu bar.

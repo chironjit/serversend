@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -189,5 +191,37 @@ func TestConcurrentDifferentChunksKeepAcknowledgedBytes(t *testing.T) {
 		if err != nil || digest(stored[:size]) != acknowledged[0] {
 			t.Fatalf("round %d: stored bytes differ from the acknowledged chunk: %v", round, err)
 		}
+	}
+}
+
+// A retry that overtakes its own interrupted request is told to come back,
+// not that the upload conflicts.
+func TestBusyChunkIsRetryable(t *testing.T) {
+	s, _, _ := fixture(t, StoragePolicy{})
+	ctx := context.Background()
+	chunk := []byte("contents")
+	u, _, err := s.Create(ctx, owner, string(newID()), api.CreateUploadRequest{FileID: newID(), VersionID: newID(), Mode: protocol.Standard, ExpectedHead: "0",
+		ChunkCount: 1, TransmittedBytes: int64(len(chunk)), ManifestBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, _, e := s.PutChunk(ctx, owner, u.ID, 0, int64(len(chunk)), digest(chunk), reader)
+		done <- e
+	}()
+	if _, err := writer.Write(chunk[:1]); err != nil { // the first request now holds the chunk
+		t.Fatal(err)
+	}
+	_, _, err = s.PutChunk(ctx, owner, u.ID, 0, int64(len(chunk)), digest(chunk), bytes.NewReader(chunk))
+	var failure api.Error
+	if !errors.As(err, &failure) || !failure.Retryable() || failure.RetryAfterSeconds == 0 {
+		t.Fatalf("busy chunk: %v", err)
+	}
+	_, _ = writer.Write(chunk[1:])
+	writer.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

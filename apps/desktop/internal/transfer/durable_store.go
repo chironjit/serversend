@@ -179,14 +179,59 @@ func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scop
 				filter = " AND coalesce(json_extract(t.payload,'$.Private'),0)=0"
 			}
 		}
-		args := []any{scope.ServerID, scope.AccountID, time.Now().UnixMilli(), time.Now().UnixMilli()}
+		now := time.Now().UnixMilli()
+		var args []any
 		if len(exclude) > 0 {
 			filter += " AND t.id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(exclude)), ",") + ")"
 			for _, id := range exclude {
 				args = append(args, id)
 			}
 		}
-		task, err = s.readTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t JOIN transfer_batches b ON b.id=t.batch_id WHERE b.server_id=? AND b.account_id=? AND ((b.state NOT IN ('paused','cancelled') AND t.state IN ('queued','waiting_network','waiting_capacity','waiting_authentication','retry_scheduled','waiting_vault') AND t.retry_at<=?) OR (t.state='cancel_pending' AND t.retry_at<=?))`+filter+` ORDER BY b.served_at,t.id LIMIT 1`, args...))
+		// Batches in service order, then the first ready task of each state by
+		// index, so a claim costs the same however long the queue is.
+		type batch struct {
+			id    int
+			state string
+		}
+		var batches []batch
+		rows, err := tx.QueryContext(ctx, `SELECT id,state FROM transfer_batches WHERE server_id=? AND account_id=? ORDER BY served_at,id`, scope.ServerID, scope.AccountID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var b batch
+			if err = rows.Scan(&b.id, &b.state); err != nil {
+				rows.Close()
+				return err
+			}
+			batches = append(batches, b)
+		}
+		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		chosen := 0
+		for _, b := range batches {
+			states := []string{"cancel_pending"}
+			if b.state != "paused" && b.state != "cancelled" {
+				states = append(states, "queued", "waiting_network", "waiting_capacity", "waiting_authentication", "retry_scheduled", "waiting_vault")
+			}
+			for _, state := range states {
+				var id int
+				err = tx.QueryRowContext(ctx, `SELECT t.id FROM transfer_tasks t INDEXED BY transfer_tasks_batch WHERE t.batch_id=? AND t.state=? AND t.retry_at<=?`+filter+` ORDER BY t.id LIMIT 1`, append([]any{b.id, state, now}, args...)...).Scan(&id)
+				if err == nil && (chosen == 0 || id < chosen) {
+					chosen = id
+				} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+			if chosen != 0 {
+				break
+			}
+		}
+		if chosen == 0 {
+			return sql.ErrNoRows
+		}
+		task, err = s.readTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t WHERE t.id=?`, chosen))
 		if err != nil {
 			return err
 		}
@@ -207,6 +252,59 @@ func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scop
 	})
 	task.Scope = scope
 	return task, err
+}
+
+// Small uploads are claimed together so their requests coalesce into batches.
+const (
+	smallGroupFiles = 64
+	smallGroupBytes = 8 << 20
+)
+
+func smallUpload(t durableTask) bool {
+	return t.Kind == "upload" && t.State == "queued" && !t.Payload.Private && t.Total <= client.MaxBatchFileBytes && (t.Payload.Upload == nil || t.Payload.Upload.UploadID == "")
+}
+
+// claimSmall claims further queued small uploads that follow lead in its
+// job. The byte limit bounds the memory a group holds while sending.
+func (s *durableStore) claimSmall(ctx context.Context, lead durableTask, exclude ...int) ([]durableTask, error) {
+	var tasks []durableTask
+	err := sqlite.Write(ctx, s.db, func(tx *sql.Tx) error {
+		tasks = nil
+		skip := map[int]bool{}
+		for _, id := range exclude {
+			skip[id] = true
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t INDEXED BY transfer_tasks_batch WHERE t.batch_id=? AND t.state='queued' AND t.id>? AND t.retry_at<=? AND t.kind='upload' AND t.total<=? AND coalesce(json_extract(t.payload,'$.Private'),0)=0 AND (SELECT state FROM transfer_batches WHERE id=t.batch_id) NOT IN ('paused','cancelled') ORDER BY t.id LIMIT ?`, lead.BatchID, lead.ID, time.Now().UnixMilli(), client.MaxBatchFileBytes, smallGroupFiles-1+len(exclude))
+		if err != nil {
+			return err
+		}
+		size := lead.Total
+		for rows.Next() && len(tasks) < smallGroupFiles-1 {
+			t, e := s.readTask(rows)
+			if e != nil {
+				rows.Close()
+				return e
+			}
+			if skip[t.ID] || !smallUpload(t) {
+				continue
+			}
+			if size += t.Total; size > smallGroupBytes {
+				break
+			}
+			t.Scope = lead.Scope
+			tasks = append(tasks, t)
+		}
+		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			if _, err = tx.ExecContext(ctx, `UPDATE transfer_tasks SET state='active' WHERE id=?`, t.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return tasks, err
 }
 func (s *durableStore) save(ctx context.Context, t durableTask) error {
 	var payload []byte
