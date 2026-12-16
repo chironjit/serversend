@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Transfer reliability under load (server and desktop must both be updated for the full effect):
+  - Server: a request that ran longer than a second could have its finished response discarded, because the per-second session check treated its own cancellation or a busy database as a revoked session. Only a rejected session now cuts a request off.
+  - Server: storage and database errors are answered as retryable (`503 unavailable`, or `capacity_exhausted` when the disk is full) instead of `500`, which clients treated as permanent.
+  - Server: an unfinished upload stays open for 24 hours after its last chunk or resume, not 24 hours after it started. Creating an upload no longer scans every stored chunk while holding the lock all transfers share. A small-file batch is allowed at least five minutes, and a replayed batch no longer re-stores files it already recorded.
+  - Server: listing a large folder continues across changes instead of restarting whenever an upload commits.
+  - Desktop: one failed request no longer makes every other request fail for ten seconds with "approved routes are temporarily unavailable"; a route rests only after failing to connect, and never when it is the only one.
+  - Desktop: a response cut off mid-body, a server `internal_error` and a bare 5xx/429 status are retried instead of failing the transfer. Unrecognised errors retry a few times before a transfer is marked failed. Waiting for the network retries within 30 seconds instead of up to five minutes.
+  - Desktop: a saved sign-in that could not be restored at launch because the server was unreachable is retried in the background, so queued transfers resume without signing in again.
+  - Desktop: cancelling finishes while all transfers are paused, and files that never started are cancelled at once rather than one at a time. A task whose saved state cannot be read fails alone instead of blocking the queue.
+  - Desktop: HTTP/3 connections send keep-alives so a dead server is noticed within 30 seconds. **Show log file** no longer closes the file manager after ten seconds on Linux, and the log no longer records a line per cancelled file.
+
 - Symbolic links are stored as links (never followed) for standard and private storage on Linux and macOS, and restored only when the target is relative and stays inside the restored folder; Windows still skips them. Older clients see a link as an empty file. Skipped items appear as one summary per selection instead of one row each.
 
 - Small-file uploads: the server resolves each batched file's target itself, removing one request per file, and a batch may carry up to 4,096 files or 32 MiB (negotiated; older servers and clients keep the previous behaviour).

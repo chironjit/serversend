@@ -47,7 +47,8 @@ func newAdaptiveTransport(origin string, h2 *http.Transport) *adaptiveTransport 
 		MaxResponseHeaderBytes: 16 << 10,
 		QUICConfig: &quic.Config{
 			HandshakeIdleTimeout:       quicProbeTimeout,
-			MaxIdleTimeout:             time.Minute,
+			MaxIdleTimeout:             30 * time.Second,
+			KeepAlivePeriod:            10 * time.Second,
 			MaxStreamReceiveWindow:     8 << 20,
 			MaxConnectionReceiveWindow: 16 << 20,
 		},
@@ -234,7 +235,11 @@ func (t *adaptiveTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	} else if conn == t.tcpConn {
 		if state := t.tcpConn.State(); state.Closed || state.Closing {
 			t.tcpConn = nil
-			closeConnection(conn)
+			// A connection the server is retiring still finishes the
+			// requests it accepted, then closes itself.
+			if state.Closed {
+				closeConnection(conn)
+			}
 			t.log.log("warn", "HTTP/2 connection lost; reconnecting", "origin", t.origin, "error", err)
 		}
 	}

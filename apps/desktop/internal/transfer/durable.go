@@ -25,11 +25,12 @@ import (
 )
 
 type activeDurable struct {
-	scope   protocol.Scope
-	private bool
-	batch   int
-	cancel  context.CancelFunc
-	grouped bool // claimed alongside another small upload by the same worker
+	scope      protocol.Scope
+	private    bool
+	batch      int
+	cancel     context.CancelFunc
+	grouped    bool // claimed alongside another small upload by the same worker
+	cancelling bool // finishing a cancellation, which a pause does not hold
 }
 type durableQueue struct {
 	cursor       int
@@ -138,9 +139,6 @@ func (q *durableQueue) work() {
 		}
 		q.mu.Lock()
 		clients := q.manager.connectedClients()
-		if q.paused {
-			clients = nil
-		}
 		var task durableTask
 		var chosen *client.Client
 		for offset := range clients {
@@ -172,7 +170,7 @@ func (q *durableQueue) work() {
 			if len(clients) > 1 && count >= workers/2 {
 				continue
 			}
-			t, err := q.store.claimWithPrivate(q.manager.base(), scope, allowPrivate, exclude...)
+			t, err := q.store.claimWithPrivate(q.manager.base(), scope, allowPrivate, q.paused, exclude...)
 			if err == nil {
 				task, chosen = t, c
 				q.cursor = (i + 1) % len(clients)
@@ -198,7 +196,7 @@ func (q *durableQueue) work() {
 			var group sync.WaitGroup
 			for i, t := range tasks {
 				taskCtx, cancelTask := context.WithCancel(ctx)
-				q.active[t.ID] = activeDurable{scope: t.Scope, private: t.Payload.Private, batch: t.BatchID, cancel: cancelTask, grouped: i > 0}
+				q.active[t.ID] = activeDurable{scope: t.Scope, private: t.Payload.Private, batch: t.BatchID, cancel: cancelTask, grouped: i > 0, cancelling: t.State == "cancel_pending"}
 				group.Go(func() { q.run(taskCtx, chosen, t) })
 			}
 			q.mu.Unlock()
@@ -430,8 +428,8 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 				state = "waiting_authentication"
 			case api.CapacityExhausted:
 				state = "waiting_capacity"
-			case api.Overloaded, api.Unavailable:
-				state = "retry_scheduled"
+			case api.Overloaded, api.Unavailable, api.InternalError:
+				state = "retry_scheduled" // servers before 0.5.1 report a busy database or disk as internal
 			case api.UploadGone:
 				if t.Kind == "upload" {
 					state = "retry_scheduled"
@@ -451,8 +449,15 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 		case errors.As(err, &local):
 			state = "failed" // a missing or unreadable local file is not a network wait
 		case errors.As(err, &transport) || errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+			// Attempts counts every run of a task, not consecutive failures, so
+			// the wait stays short: a reachable server is found again quickly.
 			state = "waiting_network"
-			retry = time.Now().Add(time.Duration(min(300, 5<<min(t.Attempts, 6))) * time.Second).UnixMilli()
+			retry = time.Now().Add(time.Duration(min(30, 5<<min(t.Attempts, 3))) * time.Second).UnixMilli()
+		case t.Attempts < unknownErrorRetries:
+			// An unrecognised error is more often a passing fault (the queue
+			// database, the credential store) than a verdict on the file.
+			state = "retry_scheduled"
+			retry = time.Now().Add(30 * time.Second).UnixMilli()
 		default:
 			state = "failed"
 		}
@@ -479,6 +484,9 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 	q.manager.emit(t.item())
 	q.notify()
 }
+
+// unknownErrorRetries bounds automatic retries of an unrecognised error.
+const unknownErrorRetries = 5
 
 // Private staging may hold paused attempts; the budget bounds their total.
 const privateStageBudget = 2 * client.MaxPrivateStage
@@ -834,18 +842,24 @@ func (m *Manager) SetBandwidth(bytesPerSecond int64) error {
 	q.rateMu.Unlock()
 	return nil
 }
-func (q *durableQueue) suspend() error { return q.suspendScope(protocol.Scope{}) }
+func (q *durableQueue) suspend() error { return q.suspendScope(protocol.Scope{}, false) }
+
+// hold stops transfers for a pause; cancellations in progress carry on.
+func (q *durableQueue) hold() error { return q.suspendScope(protocol.Scope{}, true) }
 func (q *durableQueue) suspendCurrent() error {
 	scope, _, err := q.manager.durableScope()
 	if err != nil {
 		return nil
 	}
-	return q.suspendScope(scope)
+	return q.suspendScope(scope, false)
 }
-func (q *durableQueue) suspendScope(scope protocol.Scope) error {
+func (q *durableQueue) suspendScope(scope protocol.Scope, keepCancelling bool) error {
+	stops := func(a activeDurable) bool {
+		return (scope.ServerID == "" || a.scope == scope) && !(keepCancelling && a.cancelling)
+	}
 	q.mu.Lock()
 	for _, active := range q.active {
-		if scope.ServerID == "" || active.scope == scope {
+		if stops(active) {
 			active.cancel()
 		}
 	}
@@ -855,7 +869,7 @@ func (q *durableQueue) suspendScope(scope protocol.Scope) error {
 		q.mu.Lock()
 		n := 0
 		for _, a := range q.active {
-			if scope.ServerID == "" || a.scope == scope {
+			if stops(a) {
 				n++
 			}
 		}

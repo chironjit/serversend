@@ -167,6 +167,82 @@ func TestCancelExpiryAndReservationRelease(t *testing.T) {
 	}
 }
 
+// Retiring one upload leaves another's chunks and reservation alone, and an
+// upload refused for capacity is admitted once expired ones are retired.
+func TestRetirementIsScopedAndRunsAtAdmission(t *testing.T) {
+	ctx := context.Background()
+	s, db, _ := fixture(t, StoragePolicy{UserBytes: 8})
+	b := []byte("data")
+	kept, gone := create(t, s, 4), create(t, s, 4)
+	for _, u := range []api.Upload{kept, gone} {
+		if _, _, err := s.PutChunk(ctx, owner, u.ID, 0, 4, digest(b), bytes.NewReader(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Cancel(ctx, owner, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	var chunks, reservations int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM chunks WHERE upload_id=?1),(SELECT count(*) FROM reservations WHERE upload_id=?1)`, kept.ID).Scan(&chunks, &reservations); err != nil || chunks != 1 || reservations != 1 {
+		t.Fatalf("kept upload: chunks=%d reservations=%d %v", chunks, reservations, err)
+	}
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM chunks),(SELECT count(*) FROM reservations)`).Scan(&chunks, &reservations); err != nil || chunks != 1 || reservations != 1 {
+		t.Fatalf("after cancel: chunks=%d reservations=%d %v", chunks, reservations, err)
+	}
+	second := create(t, s, 4)
+	_, _, err := s.Create(ctx, owner, string(newID()), request(4))
+	code(t, err, api.CapacityExhausted)
+	expiry := second.ExpiresAt.Add(time.Second)
+	s.now = func() time.Time { return expiry }
+	_, _, err = s.PutChunk(ctx, owner, kept.ID, 0, 4, digest(b), bytes.NewReader(b))
+	code(t, err, api.UploadGone)
+	create(t, s, 8)
+	if got, err := s.Get(ctx, owner, kept.ID); err != nil || got.State != protocol.UploadExpired {
+		t.Fatalf("expired %+v %v", got, err)
+	}
+}
+
+// An upload in use outlives its first deadline: each recorded chunk and each
+// missing-chunks query moves the deadline on.
+func TestUploadLifetimeSlidesWhileInUse(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := fixture(t, StoragePolicy{})
+	start := time.Now()
+	clock := start
+	s.now = func() time.Time { return clock }
+	size := s.limits.MinChunkBytes
+	b := bytes.Repeat([]byte("x"), int(size))
+	r := request(3 * size)
+	r.ChunkCount = 3
+	u, _, err := s.Create(ctx, owner, string(newID()), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range int64(3) {
+		clock = clock.Add(Lifetime - time.Hour)
+		if i == 1 {
+			if _, err := s.Missing(ctx, owner, u.ID); err != nil {
+				t.Fatalf("missing after %v: %v", clock.Sub(start), err)
+			}
+			clock = clock.Add(Lifetime - time.Hour)
+		}
+		if err := s.Maintain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.PutChunk(ctx, owner, u.ID, i, size, digest(b), bytes.NewReader(b)); err != nil {
+			t.Fatalf("chunk %d after %v: %v", i, clock.Sub(start), err)
+		}
+	}
+	got, err := s.Get(ctx, owner, u.ID)
+	if err != nil || !got.ExpiresAt.Equal(clock.Add(Lifetime).Truncate(time.Millisecond).UTC()) {
+		t.Fatalf("expiry %v at %v: %v", got.ExpiresAt, clock, err)
+	}
+	// An abandoned upload still expires.
+	clock = clock.Add(Lifetime)
+	_, err = s.Missing(ctx, owner, u.ID)
+	code(t, err, api.UploadGone)
+}
+
 func TestReservationBoundsAndLowDisk(t *testing.T) {
 	s, _, _ := fixture(t, StoragePolicy{})
 	u := create(t, s, 1)

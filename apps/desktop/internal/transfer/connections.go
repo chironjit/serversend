@@ -61,7 +61,7 @@ func (m *Manager) stopProfile(origin string) error {
 	}
 	a, ok := c.Account()
 	if ok {
-		if err := m.durable.suspendScope(protocol.Scope{ServerID: a.ServerID, AccountID: a.AccountID}); err != nil {
+		if err := m.durable.suspendScope(protocol.Scope{ServerID: a.ServerID, AccountID: a.AccountID}, false); err != nil {
 			return err
 		}
 	}

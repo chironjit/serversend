@@ -80,6 +80,20 @@ func TestBackgroundWakePauseAndQuit(t *testing.T) {
 	if err := m.SetPaused(true); err != nil {
 		t.Fatal(err)
 	}
+	// A cancellation finishes while everything is paused.
+	other := filepath.Join(filepath.Dir(path), "cancelled-while-paused")
+	if err := os.WriteFile(other, []byte("z"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Upload([]string{other}, ""); err != nil {
+		t.Fatal(err)
+	}
+	m.CancelTransfer(m.Transfers()[0].ID)
+	for deadline := time.Now().Add(5 * time.Second); m.Transfers()[0].State != "cancelled"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("cancellation waited for the pause: %+v", m.Transfers()[0])
+		}
+	}
 	if err := os.WriteFile(path, bytes.Repeat([]byte("y"), 8192), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -91,7 +91,7 @@ func TestPrivateSchedulerLeavesStandardWorkersAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := s.claimWithPrivate(t.Context(), scope, false, active.ID)
+	next, err := s.claimWithPrivate(t.Context(), scope, false, false, active.ID)
 	if err != nil || next.Payload.Private {
 		t.Fatal("another private task occupied a standard worker", err)
 	}

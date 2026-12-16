@@ -49,7 +49,7 @@ func TestDeleteTreeCancelsOpenUploads(t *testing.T) {
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM uploads)+(SELECT count(*) FROM reservations)+(SELECT count(*) FROM chunks)+(SELECT count(*) FROM directories WHERE account_id=?)`, ownerA).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("remaining rows %d %v", remaining, err)
 	}
-	if _, _, err := repo.RecordChunk(t.Context(), ownerA, ownerB, StoredChunk{Index: 0, Bytes: 4, Digest: protocol.Digest(strings.Repeat("d", 64))}, time.Now()); err != ErrUploadClosed {
+	if _, _, err := repo.RecordChunk(t.Context(), ownerA, ownerB, StoredChunk{Index: 0, Bytes: 4, Digest: protocol.Digest(strings.Repeat("d", 64))}, time.Now(), time.Now()); err != ErrUploadClosed {
 		t.Fatalf("late chunk after deletion: %v", err)
 	}
 }

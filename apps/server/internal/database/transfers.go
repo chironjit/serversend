@@ -156,8 +156,9 @@ func (r *Repository) ClaimChunkSize(ctx context.Context, account, upload protoco
 
 // RecordChunk acknowledges durable bytes for an open upload. If the index
 // was already acknowledged, the recorded chunk is returned with created false
-// and the caller decides between an identical retry and a conflict.
-func (r *Repository) RecordChunk(ctx context.Context, account, upload protocol.ID, chunk StoredChunk, now time.Time) (StoredChunk, bool, error) {
+// and the caller decides between an identical retry and a conflict. A new
+// chunk moves the upload's expiry to expires, if that is later.
+func (r *Repository) RecordChunk(ctx context.Context, account, upload protocol.ID, chunk StoredChunk, now, expires time.Time) (StoredChunk, bool, error) {
 	recorded, created := chunk, false
 	err := r.write(ctx, func(tx *sql.Tx) error {
 		var open int
@@ -182,10 +183,24 @@ func (r *Repository) RecordChunk(ctx context.Context, account, upload protocol.I
 			return api.Error{Code: api.InvalidRequest, Message: "Chunk exceeds the remaining upload reservation"}
 		}
 		recorded, created = chunk, true
-		_, err = tx.ExecContext(ctx, `INSERT INTO chunks(account_id,upload_id,chunk_index,byte_count,digest,byte_offset) VALUES(?,?,?,?,?,?)`, account, upload, chunk.Index, chunk.Bytes, chunk.Digest, chunk.Offset)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chunks(account_id,upload_id,chunk_index,byte_count,digest,byte_offset) VALUES(?,?,?,?,?,?)`, account, upload, chunk.Index, chunk.Bytes, chunk.Digest, chunk.Offset); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, extendUpload, expires.UnixMilli(), account, upload, now.UnixMilli())
 		return err
 	})
 	return recorded, created, err
+}
+
+const extendUpload = `UPDATE uploads SET expires_at=?1 WHERE account_id=?2 AND id=?3 AND state='open' AND expires_at>?4 AND expires_at<?1`
+
+// ExtendUpload moves an open, unexpired upload's expiry to expires, if that
+// is later: an upload in use is not retired while its client is working.
+func (r *Repository) ExtendUpload(ctx context.Context, account, upload protocol.ID, now, expires time.Time) error {
+	return r.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, extendUpload, expires.UnixMilli(), account, upload, now.UnixMilli())
+		return err
+	})
 }
 
 // CommitUpload publishes a complete upload as an immutable version in one
@@ -241,13 +256,14 @@ func (r *Repository) CommitUpload(ctx context.Context, account, upload protocol.
 
 // Catalog returns a bounded initial page for compatibility callers.
 func (r *Repository) Catalog(ctx context.Context, account, parent protocol.ID, limit int) (uint64, []FileEntry, error) {
-	return r.CatalogWindow(ctx, account, parent, "", nil, limit)
+	return r.CatalogWindow(ctx, account, parent, "", limit)
 }
 
-// CatalogWindow reads revision and entries in one SQLite snapshot. A continuation
-// can only read the captured revision: changes invalidate it rather than silently
-// skipping inserted rows or mixing generations between pages.
-func (r *Repository) CatalogWindow(ctx context.Context, account, parent, after protocol.ID, expected *uint64, limit int) (uint64, []FileEntry, error) {
+// CatalogWindow reads revision and entries in one SQLite snapshot. Entries
+// are keyed by their immutable ID, so a continuation after a catalog change
+// still returns every entry that stayed in the folder exactly once; entries
+// added or removed meanwhile may be absent.
+func (r *Repository) CatalogWindow(ctx context.Context, account, parent, after protocol.ID, limit int) (uint64, []FileEntry, error) {
 	if account.Validate() != nil || parent != "" && parent.Validate() != nil || after != "" && after.Validate() != nil || limit < 1 || limit > api.MaxPageSize+1 {
 		return 0, nil, api.Error{Code: api.InvalidRequest, Message: "Invalid catalog query"}
 	}
@@ -259,9 +275,6 @@ func (r *Repository) CatalogWindow(ctx context.Context, account, parent, after p
 	var revision uint64
 	if err := tx.QueryRowContext(ctx, `SELECT catalog_revision FROM accounts WHERE id=?`, account).Scan(&revision); err != nil {
 		return 0, nil, err
-	}
-	if expected != nil && *expected != revision {
-		return 0, nil, api.Error{Code: api.SnapshotExpired, Message: "The catalog changed; refresh this folder"}
 	}
 	if err := activeEntry(ctx, tx, account, parent); err != nil {
 		return 0, nil, err

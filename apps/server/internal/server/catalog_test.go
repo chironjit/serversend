@@ -87,10 +87,12 @@ func TestCatalogPaginationAndRevisionReconciliationOverTLS(t *testing.T) {
 	if _, err := c.CreateDirectory(t.Context(), "", "after-listing"); err != nil {
 		t.Fatal(err)
 	}
-	var failure api.Error
-	if _, err := c.CatalogFolderPage(t.Context(), "", first.NextCursor); !errors.As(err, &failure) || failure.Code != api.SnapshotExpired {
-		t.Fatalf("mixed revision continuation: %v", err)
+	// A listing in progress survives the change and keeps its revision, so
+	// the reconciliation below still reports that the catalog moved on.
+	if page, err := c.CatalogFolderPage(t.Context(), "", first.NextCursor); err != nil || page.CatalogRevision != revision || page.Snapshot != first.Snapshot {
+		t.Fatalf("continuation after a change: %+v %v", page.Page, err)
 	}
+	var failure api.Error
 	if _, err := c.CatalogChanges(t.Context(), revision); !errors.As(err, &failure) || failure.Code != api.SnapshotExpired {
 		t.Fatalf("stale reconciliation: %v", err)
 	}

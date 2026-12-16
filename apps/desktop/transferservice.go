@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/chironjit/serversend/shared/api"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 
@@ -54,6 +56,16 @@ func (s *TransferService) ShowLog() error {
 	}
 	if _, err := os.Lstat(path); err != nil {
 		path = filepath.Dir(path) // nothing logged yet
+	}
+	if runtime.GOOS == "linux" {
+		// Wails waits for the file manager and kills it after ten seconds,
+		// which closes the window where the manager runs in the foreground.
+		cmd := exec.Command("xdg-open", filepath.Dir(path))
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("open the log folder: %w", err)
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
 	}
 	return application.Get().Env.OpenFileManager(path, true)
 }

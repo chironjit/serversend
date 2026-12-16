@@ -3,7 +3,6 @@ package database
 import (
 	"context"
 	"database/sql"
-	"strings"
 	"time"
 
 	"github.com/chironjit/serversend/apps/server/internal/layout"
@@ -48,14 +47,14 @@ func (r *Repository) RetireUploads(ctx context.Context, now time.Time, account, 
 				return api.Error{Code: api.Conflict, Message: "A finalized upload cannot be cancelled"}
 			}
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM uploads WHERE state='open' AND (expires_at<=? OR (account_id=? AND id=?))`, now.UnixMilli(), account, id)
+		rows, err := tx.QueryContext(ctx, `SELECT account_id,id FROM uploads WHERE state='open' AND (expires_at<=? OR (account_id=? AND id=?))`, now.UnixMilli(), account, id)
 		if err != nil {
 			return err
 		}
-		var retired []protocol.ID
+		var retired [][2]protocol.ID
 		for rows.Next() {
-			var upload protocol.ID
-			if err := rows.Scan(&upload); err != nil {
+			var upload [2]protocol.ID
+			if err := rows.Scan(&upload[0], &upload[1]); err != nil {
 				rows.Close()
 				return err
 			}
@@ -65,29 +64,26 @@ func (r *Repository) RetireUploads(ctx context.Context, now time.Time, account, 
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// Keyed by upload: this runs under the mutation lock, where a scan of
+		// every chunk would stall all transfers.
 		for _, upload := range retired {
-			if err := journal(ctx, tx, storage.Op{Kind: "remove", Source: "", Target: layout.Upload(upload)}); err != nil {
+			if err := journal(ctx, tx, storage.Op{Kind: "remove", Source: "", Target: layout.Upload(upload[1])}); err != nil {
 				return err
 			}
-		}
-		for _, query := range []string{
-			`UPDATE uploads SET state='cancelled' WHERE account_id=? AND id=? AND state='open'`,
-			`UPDATE uploads SET state='expired' WHERE state='open' AND expires_at<=?`,
-		} {
-			args := []any{account, id}
-			if strings.Contains(query, "expired") {
-				args = []any{now.UnixMilli()}
+			state := "expired"
+			if upload[0] == account && upload[1] == id {
+				state = "cancelled"
 			}
-			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE uploads SET state=? WHERE account_id=? AND id=?`, state, upload[0], upload[1]); err != nil {
 				return err
 			}
-		}
-		for _, query := range []string{
-			`DELETE FROM chunks WHERE EXISTS (SELECT 1 FROM uploads u WHERE u.account_id=chunks.account_id AND u.id=chunks.upload_id AND u.state IN ('expired','cancelled'))`,
-			`DELETE FROM reservations WHERE EXISTS (SELECT 1 FROM uploads u WHERE u.account_id=reservations.account_id AND u.id=reservations.upload_id AND u.state IN ('expired','cancelled'))`,
-		} {
-			if _, err := tx.ExecContext(ctx, query); err != nil {
-				return err
+			for _, query := range []string{
+				`DELETE FROM chunks WHERE account_id=? AND upload_id=?`,
+				`DELETE FROM reservations WHERE account_id=? AND upload_id=?`,
+			} {
+				if _, err := tx.ExecContext(ctx, query, upload[0], upload[1]); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

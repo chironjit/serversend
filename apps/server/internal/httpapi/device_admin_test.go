@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,5 +208,42 @@ func TestActiveRequestCancelledAfterDeviceRevocation(t *testing.T) {
 	case <-r.Context().Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("active request survived device revocation")
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines atomic.Int32
+}
+
+func (d *deadlineRecorder) SetReadDeadline(time.Time) error  { d.deadlines.Add(1); return nil }
+func (d *deadlineRecorder) SetWriteDeadline(time.Time) error { d.deadlines.Add(1); return nil }
+
+// A session check that fails for any reason other than a rejected session,
+// such as a busy database or the handler finishing, must leave the response alone.
+func TestActiveRequestSurvivesFailedSessionCheck(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := auth.New(database.NewRepository(db), adapterTestHasher{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close() // every check now fails without rejecting the session
+	w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	r := httptest.NewRequest("POST", "https://server.test/api/v1/directories", nil)
+	stop := monitorSession(w, r, service, logTestToken("user"))
+	time.Sleep(1200 * time.Millisecond)
+	if r.Context().Err() != nil || w.deadlines.Load() != 0 {
+		t.Fatal("a failed session check cut the request off")
+	}
+	stop()
+	if w.deadlines.Load() != 0 {
+		t.Fatal("finishing the request cut its response off")
 	}
 }

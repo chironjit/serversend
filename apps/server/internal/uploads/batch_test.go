@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/chironjit/serversend/apps/server/internal/database"
 	"github.com/chironjit/serversend/shared/api"
 	"github.com/chironjit/serversend/shared/protocol"
 )
@@ -51,9 +52,14 @@ func TestBatchRefusesPerFileAndReplaysIdempotently(t *testing.T) {
 			t.Fatalf("file %d: %+v", i, first[i])
 		}
 	}
-	again, err := s.UploadBatch(ctx, owner, request, body())
+	// A replay's bytes are dropped unread: staging and flushing them again
+	// would cost as much as the first attempt.
+	again, err := s.UploadBatch(ctx, owner, request, bytes.NewReader(bytes.Repeat([]byte{0}, body().Len())))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if again[1].Error == nil || again[1].Error.Code != api.InvalidRequest {
+		t.Fatalf("replayed tampered file: %+v", again[1])
 	}
 	for _, i := range []int{0, 2, 3} {
 		if *again[i].Result != *first[i].Result {
@@ -70,6 +76,21 @@ func TestBatchRefusesPerFileAndReplaysIdempotently(t *testing.T) {
 		t.Fatalf("%d files browsable; replays and refusals must add none", visible)
 	}
 	assertNoObjects(t, data)
+}
+
+// A replay whose upload was deleted meanwhile has no bytes to publish: the
+// batch fails as a whole so that its retry stores them.
+func TestBatchReplayWithoutRecordFailsWholeBatch(t *testing.T) {
+	s, _, _ := fixture(t, StoragePolicy{})
+	file := batchFile(t, "gone", []byte("gone"))
+	entry := database.BatchFile{Name: "gone", Manifest: file.Manifest, Replay: true, Transfer: database.Transfer{ID: newID(), FileID: file.FileID, VersionID: file.VersionID, Mode: file.Mode, IdempotencyKey: file.IdempotencyKey, ChunkCount: 1, TransmittedBytes: 4, ManifestBytes: file.ManifestBytes}}
+	var typed api.Error
+	if _, err := s.repo.CommitBatch(t.Context(), owner, []database.BatchFile{entry}, database.Capacity{Available: 1 << 20}, s.now()); err == nil || errors.As(err, &typed) {
+		t.Fatalf("published a file without bytes: %v", err)
+	}
+	if page, err := s.Catalog(t.Context(), owner, ""); err != nil || len(page.Entries) != 0 {
+		t.Fatalf("catalog: %+v %v", page, err)
+	}
 }
 
 // Chunks may arrive in any order; each lands at its fixed offset and the

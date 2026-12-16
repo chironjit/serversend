@@ -23,6 +23,9 @@ type BatchFile struct {
 	// file called Name in its parent, when there is one. The caller has
 	// checked that RetargetManifest renames exactly the manifest's file ID.
 	ResolveTarget bool
+	// Replay marks a file whose idempotency key was already recorded when
+	// the caller looked, so it staged no bytes and Source is empty.
+	Replay bool
 }
 
 // RetargetManifest returns manifest naming file ID to instead of from. Only
@@ -106,6 +109,11 @@ func commitBatchFile(ctx context.Context, tx *sql.Tx, account protocol.ID, file 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Transfer{}, false, err
 	}
+	if file.Replay {
+		// Its upload was deleted since the caller looked: fail the batch, so
+		// the retry stores the bytes this attempt dropped.
+		return Transfer{}, false, errors.New("a replayed batch file is no longer recorded")
+	}
 	var found int
 	if file.ParentID != "" {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM directories WHERE account_id=? AND id=?`, account, file.ParentID).Scan(&found); err != nil {
@@ -155,4 +163,25 @@ func commitBatchFile(ctx context.Context, tx *sql.Tx, account protocol.ID, file 
 	}
 	used[t.FileID] = true
 	return t, true, nil
+}
+
+// RecordedKeys reports which of an account's idempotency keys already name
+// an upload.
+func (r *Repository) RecordedKeys(ctx context.Context, account protocol.ID, keys []string) (map[string]bool, error) {
+	query, err := r.db.PrepareContext(ctx, `SELECT count(*) FROM uploads WHERE account_id=? AND idempotency_key=? AND file_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer query.Close()
+	recorded := map[string]bool{}
+	for _, key := range keys {
+		var found int
+		if err := query.QueryRowContext(ctx, account, key).Scan(&found); err != nil {
+			return nil, err
+		}
+		if found != 0 {
+			recorded[key] = true
+		}
+	}
+	return recorded, nil
 }

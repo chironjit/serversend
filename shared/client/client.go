@@ -229,13 +229,35 @@ func (c *Client) do(ctx context.Context, request call) (*http.Response, error) {
 		return nil, fmt.Errorf("could not reach the server: %w", err)
 	}
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		response.Body = &networkBody{ReadCloser: response.Body, url: r.URL.String()}
 		return response, nil
 	}
 	defer response.Body.Close()
 	if failure, err := api.DecodeError(response.Body); err == nil {
 		return nil, failure
 	}
+	// A gateway or overloaded server may answer without the API's error body.
+	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
+		seconds, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+		return nil, api.Error{Code: api.Unavailable, Message: fmt.Sprintf("The server answered with status %d; try again", response.StatusCode), RetryAfterSeconds: int64(max(0, seconds))}
+	}
 	return nil, fmt.Errorf("the server answered with unexpected status %d", response.StatusCode)
+}
+
+// networkBody reports a response cut off mid-body as the network error it is.
+// Stream resets and lost connections otherwise arrive as bare errors that
+// callers would take for a permanent failure.
+type networkBody struct {
+	io.ReadCloser
+	url string
+}
+
+func (b *networkBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = &url.Error{Op: "read", URL: b.url, Err: err}
+	}
+	return n, err
 }
 
 func (c *Client) exchange(ctx context.Context, request call, input, output any) error {

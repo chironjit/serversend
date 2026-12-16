@@ -51,15 +51,28 @@ func (s *Service) UploadBatch(ctx context.Context, account protocol.ID, request 
 		return nil, api.Error{Code: api.CapacityExhausted, Message: "Insufficient free space to store these files"}
 	}
 
+	// A replayed file's bytes are not needed again: its recorded result is
+	// returned, so they are read and dropped instead of stored and flushed.
+	keys := make([]string, len(request.Files))
+	for i, file := range request.Files {
+		keys[i] = file.IdempotencyKey
+	}
+	recorded, err := s.repo.RecordedKeys(ctx, account, keys)
+	if err != nil {
+		return nil, err
+	}
+
 	results := make([]api.BatchUploadResult, len(request.Files))
 	refuse := func(i int, err api.Error) { results[i].Error = &err }
 	invalid := api.Error{Code: api.InvalidRequest, Message: "Manifest does not match this upload"}
 	files := make([]database.BatchFile, 0, len(request.Files))
 	positions := make([]int, 0, len(request.Files))
-	staged := []*storage.Staged{}
+	staged := []*storage.Staged{} // one per entry of files; nil for a replay
 	defer func() {
 		for _, st := range staged {
-			st.Discard(s.store)
+			if st != nil {
+				st.Discard(s.store)
+			}
 		}
 	}()
 	scope := protocol.Scope{ServerID: s.serverID, AccountID: account}
@@ -79,6 +92,14 @@ func (s *Service) UploadBatch(ctx context.Context, account protocol.ID, request 
 			ID: intent.ID, ParentID: file.ParentID, FileID: file.FileID, VersionID: file.VersionID, Mode: file.Mode, IdempotencyKey: file.IdempotencyKey,
 			ExpectedHead: head, ChunkCount: file.ChunkCount, TransmittedBytes: file.TransmittedBytes, ManifestBytes: file.ManifestBytes,
 		}}
+		if recorded[file.IdempotencyKey] {
+			if _, err := io.CopyN(io.Discard, body, file.TransmittedBytes); err != nil {
+				return nil, err
+			}
+			entry.Replay = true
+			files, positions, staged = append(files, entry), append(positions, i), append(staged, nil)
+			continue
+		}
 		digest := protocol.Digest(emptyDigest)
 		if file.ChunkCount == 1 {
 			chunk := manifest.Chunks[0]
@@ -100,7 +121,13 @@ func (s *Service) UploadBatch(ctx context.Context, account protocol.ID, request 
 	if n, _ := body.Read(make([]byte, 1)); n != 0 {
 		return nil, api.Error{Code: api.InvalidRequest, Message: "Batch body is longer than its declared files"}
 	}
-	if err := s.store.SyncStaged(staged); err != nil {
+	flush := make([]*storage.Staged, 0, len(staged))
+	for _, st := range staged {
+		if st != nil {
+			flush = append(flush, st)
+		}
+	}
+	if err := s.store.SyncStaged(flush); err != nil {
 		return nil, err
 	}
 	// Published files leave the temporary area through the journal. Only

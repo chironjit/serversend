@@ -118,7 +118,9 @@ func TestCatalogCursorScopeTamperExpiryAndRestart(t *testing.T) {
 	}
 }
 
-func TestCatalogMutationExpiresContinuationAndHistoryRequiresRefresh(t *testing.T) {
+// An account that is uploading changes its catalog constantly; a listing in
+// progress must still finish, returning every entry that stayed exactly once.
+func TestCatalogContinuationSurvivesMutationAndHistoryRequiresRefresh(t *testing.T) {
 	s, db, _ := fixture(t, StoragePolicy{})
 	seedCatalog(t, s, 3)
 	first, err := s.CatalogPage(t.Context(), owner, "", api.PageRequest{Limit: 1})
@@ -129,24 +131,36 @@ func TestCatalogMutationExpiresContinuationAndHistoryRequiresRefresh(t *testing.
 	if err != nil || unchanged.Validate(nil) != nil || len(unchanged.Changes) != 0 {
 		t.Fatalf("unchanged revision: %+v %v", unchanged, err)
 	}
-	// Insert sorts before the first page's cursor. An offset/keyset-only listing
-	// would silently lose it; the revision guard must reject continuation.
-	_, err = database.NewRepository(db).CreateDirectory(t.Context(), owner, api.CreateDirectoryRequest{ID: "00000000000000000000000000000000", Mode: protocol.Standard, ExpectedHead: "0", Standard: &protocol.StandardMetadata{Name: "added-before-cursor"}})
-	if err != nil {
-		t.Fatal(err)
+	// One entry is added before the cursor and one after it.
+	for _, id := range []protocol.ID{"00000000000000000000000000000000", "ffffffffffffffffffffffffffffffff"} {
+		_, err = database.NewRepository(db).CreateDirectory(t.Context(), owner, api.CreateDirectoryRequest{ID: id, Mode: protocol.Standard, ExpectedHead: "0", Standard: &protocol.StandardMetadata{Name: "added-" + string(id)}})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err = s.CatalogPage(t.Context(), owner, "", api.PageRequest{Limit: 1, Cursor: first.NextCursor}); err == nil {
-		t.Fatal("mixed revision accepted")
-	} else {
-		code(t, err, api.SnapshotExpired)
+	seen := map[protocol.ID]int{first.Entries[0].ID: 1}
+	for page := first; page.NextCursor != ""; {
+		page, err = s.CatalogPage(t.Context(), owner, "", api.PageRequest{Limit: 1, Cursor: page.NextCursor})
+		if err != nil || page.CatalogRevision != first.CatalogRevision || page.Snapshot != first.Snapshot {
+			t.Fatalf("continuation after a change: %+v %v", page, err)
+		}
+		for _, entry := range page.Entries {
+			seen[entry.ID]++
+		}
 	}
+	for i := 1; i <= 3; i++ {
+		if seen[protocol.ID(fmt.Sprintf("%032x", i))] != 1 {
+			t.Fatalf("entry %d listed %d times", i, seen[protocol.ID(fmt.Sprintf("%032x", i))])
+		}
+	}
+	// The reported revision is the first page's, so the caller learns of the change.
 	if _, err = s.CatalogChanges(t.Context(), owner, first.CatalogRevision); err == nil {
 		t.Fatal("stale history accepted")
 	} else {
 		code(t, err, api.SnapshotExpired)
 	}
 	fresh, err := s.CatalogPage(t.Context(), owner, "", api.PageRequest{Limit: 100})
-	if err != nil || len(fresh.Entries) != 4 {
+	if err != nil || len(fresh.Entries) != 5 {
 		t.Fatalf("fresh snapshot: %d %v", len(fresh.Entries), err)
 	}
 }

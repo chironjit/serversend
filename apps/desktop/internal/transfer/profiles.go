@@ -7,9 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/chironjit/serversend/shared/api"
 	"github.com/chironjit/serversend/shared/client"
@@ -255,6 +258,18 @@ func (m *Manager) OpenProfile(ctx context.Context, origin string) (Account, erro
 	m.mu.Unlock()
 	if existing != nil {
 		a, ok := existing.Account()
+		if !ok {
+			// A saved sign-in that could not be restored earlier, such as
+			// while the server was down, is tried again before asking for
+			// the password.
+			err := existing.EnsureSession(ctx)
+			if a, ok = existing.Account(); !ok && err != nil {
+				if errors.Is(err, client.ErrTOTPRequired) {
+					return Account{Scope: string(a.ServerID) + "/" + string(a.AccountID), Username: a.Username, Origin: origin, ServerID: string(a.ServerID), ReauthenticationRequired: true}, nil
+				}
+				return Account{}, message(err)
+			}
+		}
 		if ok {
 			m.wakeAuthenticated(existing)
 			return publicAccount(existing, a), nil
@@ -298,11 +313,56 @@ func (m *Manager) OpenProfile(ctx context.Context, origin string) (Account, erro
 	err = c.RestoreCredentials(ctx, state)
 	if err != nil && !errors.Is(err, client.ErrTOTPRequired) {
 		m.recordFailure("restoring the saved sign-in", c, err)
+		if networkFailure(err) {
+			go m.restoreWhenReachable(c)
+		}
 		return Account{}, message(err)
 	}
 	current, _ := c.Account()
 	m.wakeAuthenticated(c)
 	return Account{Scope: string(current.ServerID) + "/" + string(current.AccountID), Username: current.Username, Origin: origin, ServerID: string(current.ServerID), ReauthenticationRequired: errors.Is(err, client.ErrTOTPRequired)}, nil
+}
+
+// networkFailure reports an error from not reaching the server, as opposed to
+// the server's answer.
+func networkFailure(err error) bool {
+	var typed api.Error
+	var transport *url.Error
+	var network net.Error
+	return !errors.As(err, &typed) && !errors.Is(err, client.ErrIdentityChanged) && (errors.As(err, &transport) || errors.As(err, &network))
+}
+
+// restoreWhenReachable keeps trying a saved sign-in that failed because the
+// server could not be reached, so queued transfers resume on their own once
+// it is back. It ends when the client is signed in, replaced or refused.
+func (m *Manager) restoreWhenReachable(c *client.Client) {
+	for delay := 5 * time.Second; ; delay = min(2*delay, time.Minute) {
+		select {
+		case <-m.base().Done():
+			return
+		case <-time.After(delay):
+		}
+		m.mu.Lock()
+		current := m.clients[c.Origin()] == c || m.client == c
+		m.mu.Unlock()
+		if _, signedIn := c.Account(); signedIn || !current {
+			return
+		}
+		ctx, cancel := context.WithTimeout(m.base(), 30*time.Second)
+		err := c.EnsureSession(ctx)
+		cancel()
+		if _, signedIn := c.Account(); signedIn {
+			m.record("info", "saved sign-in restored", "origin", c.Origin())
+			m.wakeAuthenticated(c)
+			if m.durable != nil {
+				m.durable.notify()
+			}
+			return
+		}
+		if err == nil || !networkFailure(err) {
+			return
+		}
+	}
 }
 func (m *Manager) RemoveProfile(origin string) error {
 	m.connectionMu.Lock()

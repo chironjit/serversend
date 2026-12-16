@@ -65,7 +65,8 @@ func transientTransferError(err error) bool {
 	}
 	var failure api.Error
 	if errors.As(err, &failure) {
-		return failure.Retryable()
+		// Servers before 0.5.1 answer a busy database or disk as an internal error.
+		return failure.Retryable() || failure.Code == api.InternalError
 	}
 	// A local file error wraps an errno, which would pass for a network error.
 	var local *fs.PathError

@@ -404,3 +404,25 @@ func TestSmallUploadsAreClaimedTogether(t *testing.T) {
 		t.Fatalf("job fairness: %+v %v", next, err)
 	}
 }
+
+// One task whose saved state cannot be read fails alone; the queue moves on.
+func TestUnreadableTaskDoesNotBlockTheQueue(t *testing.T) {
+	s, scope := queueFixture(t)
+	if _, err := s.create(t.Context(), scope, "batch", []durableTask{{Kind: "upload", Name: "a", Payload: durablePayload{Path: "a"}}, {Kind: "upload", Name: "b", Payload: durablePayload{Path: "b"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE transfer_tasks SET payload=CAST('{' AS BLOB) WHERE name='a'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.claim(t.Context(), scope); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unreadable task: %v", err)
+	}
+	next, err := s.claim(t.Context(), scope)
+	if err != nil || next.Name != "b" {
+		t.Fatalf("queue stayed blocked: %+v %v", next, err)
+	}
+	var state string
+	if err := s.db.QueryRow(`SELECT state FROM transfer_tasks WHERE name='a'`).Scan(&state); err != nil || state != "failed" {
+		t.Fatalf("unreadable task state %q %v", state, err)
+	}
+}

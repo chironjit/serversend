@@ -310,8 +310,20 @@ func TestDurableControlsAndScopeSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].State != "cancel_pending" {
+	// Nothing was admitted to the server, so there is nothing left to release.
+	if len(items) != 1 || items[0].State != "cancelled" {
 		t.Fatalf("cancel intent: %s", fmt.Sprint(items))
+	}
+	// An upload the server may hold stays pending until a worker releases it.
+	held, err := store.create(t.Context(), scope, "held", []durableTask{{Kind: "upload", Name: "held", Payload: durablePayload{Path: filepath.Join(root, "source"), Upload: &client.UploadCheckpoint{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.control(t.Context(), scope, held, true, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if items, err = store.items(t.Context(), scope); err != nil || items[0].State != "cancel_pending" {
+		t.Fatalf("held upload: %s %v", fmt.Sprint(items), err)
 	}
 }
 

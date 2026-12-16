@@ -166,9 +166,12 @@ func (s *durableStore) readTask(row interface{ Scan(...any) error }) (durableTas
 	return t, err
 }
 func (s *durableStore) claim(ctx context.Context, scope protocol.Scope, exclude ...int) (durableTask, error) {
-	return s.claimWithPrivate(ctx, scope, true, exclude...)
+	return s.claimWithPrivate(ctx, scope, true, false, exclude...)
 }
-func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scope, allowPrivate bool, exclude ...int) (durableTask, error) {
+
+// claimWithPrivate takes the next ready task. With cancelOnly it takes only
+// cancellations, which finish even while every transfer is paused.
+func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scope, allowPrivate, cancelOnly bool, exclude ...int) (durableTask, error) {
 	var task durableTask
 	err := sqlite.Write(ctx, s.db, func(tx *sql.Tx) error {
 		var err error
@@ -214,7 +217,7 @@ func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scop
 		chosen := 0
 		for _, b := range batches {
 			states := []string{"cancel_pending"}
-			if b.state != "paused" && b.state != "cancelled" {
+			if !cancelOnly && b.state != "paused" && b.state != "cancelled" {
 				states = append(states, "queued", "waiting_network", "waiting_capacity", "waiting_authentication", "retry_scheduled", "waiting_vault")
 			}
 			for _, state := range states {
@@ -233,12 +236,18 @@ func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scop
 		if chosen == 0 {
 			return sql.ErrNoRows
 		}
+		// A task that cannot be read or opened must not be chosen again by
+		// every claim, holding up all the work behind it.
 		task, err = s.readTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t WHERE t.id=?`, chosen))
 		if err != nil {
+			task = durableTask{}
+			_, err = tx.ExecContext(ctx, `UPDATE transfer_tasks SET state='failed',error=? WHERE id=?`, unreadableTask, chosen)
 			return err
 		}
 		if task.Payload.Private && task.Payload.Path == "" {
-			return vault.ErrLocked
+			task = durableTask{}
+			_, err = tx.ExecContext(ctx, `UPDATE transfer_tasks SET retry_at=? WHERE id=?`, now+5000, chosen)
+			return err
 		}
 		// Keep cancellation intent distinct while its server reservation is released.
 		if task.State != "cancel_pending" {
@@ -252,9 +261,14 @@ func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scop
 		_, err = tx.ExecContext(ctx, `UPDATE transfer_batches SET served_at=? WHERE id=?`, time.Now().UnixNano(), task.BatchID)
 		return err
 	})
+	if err == nil && task.ID == 0 {
+		err = sql.ErrNoRows // set aside above; the next claim moves on
+	}
 	task.Scope = scope
 	return task, err
 }
+
+const unreadableTask = "This transfer's saved state could not be read; start it again"
 
 // Small uploads are claimed together so their requests coalesce into batches.
 const (
@@ -490,7 +504,15 @@ func (s *durableStore) control(ctx context.Context, scope protocol.Scope, id int
 				return err
 			}
 		case "cancel":
-			_, err := tx.ExecContext(ctx, `UPDATE transfer_tasks SET state='cancel_pending',retry_at=0 WHERE `+filter+` AND state NOT IN ('done','skipped','cancelled','cancelling')`, args...)
+			// An upload or scan that holds no server upload has nothing to
+			// release, so it is cancelled here rather than one at a time by a
+			// worker. A running task is stopped by its worker first.
+			_, err := tx.ExecContext(ctx, `UPDATE transfer_tasks SET state='cancelled',retry_at=0,error='' WHERE `+filter+` AND state NOT IN ('done','skipped','cancelled','cancelling','active')
+				AND kind IN ('upload','scan_upload','scan_restore') AND coalesce(json_extract(payload,'$.Private'),0)=0 AND json_extract(payload,'$.Upload') IS NULL`, args...)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE transfer_tasks SET state='cancel_pending',retry_at=0 WHERE `+filter+` AND state NOT IN ('done','skipped','cancelled','cancelling')`, args...)
 			if err != nil {
 				return err
 			}

@@ -146,10 +146,11 @@ var outcomes = map[string][2]string{
 	"done":                   {"warn", "transfer completed with a warning"},
 }
 
-// logOutcome records every task result except a plain success. message is the
+// logOutcome records every task result except a plain success or a plain
+// cancellation, whose decision is already recorded once as a queue action. message is the
 // text shown in the queue, already masked for private transfers.
 func (q *durableQueue) logOutcome(t durableTask, state, message string, err error, retryAt int64) {
-	if q.manager.log.Load() == nil || errors.Is(err, errContinue) || (err == nil && message == "" && (state == "done" || state == "queued")) {
+	if q.manager.log.Load() == nil || errors.Is(err, errContinue) || (err == nil && message == "" && (state == "done" || state == "queued" || state == "cancelled")) {
 		return
 	}
 	// A locked vault is polled every second; record the wait once per task.

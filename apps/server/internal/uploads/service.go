@@ -25,8 +25,9 @@ import (
 	"github.com/chironjit/serversend/shared/protocol"
 )
 
-// Lifetime bounds how long an unfinished upload keeps accepting chunks.
-// Expired uploads are retired at startup, during maintenance and before creation.
+// Lifetime bounds how long an unfinished upload stays open after its client
+// last recorded a chunk or asked what is missing. Expired uploads are retired
+// at startup, by maintenance and when a new upload finds no capacity.
 const Lifetime = 24 * time.Hour
 
 // Errors are already safe, typed API errors; callers return them unchanged.
@@ -194,29 +195,21 @@ func (s *Service) Create(ctx context.Context, account protocol.ID, key string, r
 	if err != nil {
 		return api.Upload{}, false, api.Error{Code: api.InvalidRequest, Message: "Expected head revision is out of range"}
 	}
-	if err := s.maintain(ctx); err != nil {
-		return api.Upload{}, false, err
-	}
-	available, err := s.store.Available()
-	if err != nil {
-		return api.Upload{}, false, err
-	}
-	available -= s.policy.MinFreeBytes
-	if available < 0 {
-		available = 0
-	}
 	now := s.now().UTC()
-	id := newID()
-	if err := s.store.CreateUpload(id); err != nil {
-		return api.Upload{}, false, err
-	}
-	recorded, created, err := s.repo.CreateTransfer(ctx, database.Transfer{
-		ParentID: request.ParentID, AccountID: account, ID: id, FileID: request.FileID, VersionID: request.VersionID, Mode: request.Mode, IdempotencyKey: key,
+	transfer := database.Transfer{
+		ParentID: request.ParentID, AccountID: account, ID: newID(), FileID: request.FileID, VersionID: request.VersionID, Mode: request.Mode, IdempotencyKey: key,
 		ExpectedHead: head, ChunkCount: request.ChunkCount, TransmittedBytes: request.TransmittedBytes, ManifestBytes: request.ManifestBytes,
 		CreatedAt: now, ExpiresAt: now.Add(Lifetime),
-	}, database.Capacity{Global: s.policy.GlobalBytes, Account: s.policy.UserBytes, Available: available})
-	if err != nil || !created {
-		s.store.RemoveUpload(id) // a replay keeps its original file
+	}
+	recorded, created, err := s.admit(ctx, transfer)
+	// Maintenance runs every minute, not on every upload: only a refusal for
+	// capacity is worth checking against what it would release right now.
+	var refused api.Error
+	if errors.As(err, &refused) && refused.Code == api.CapacityExhausted {
+		if err := s.maintain(ctx); err != nil {
+			return api.Upload{}, false, err
+		}
+		recorded, created, err = s.admit(ctx, transfer)
 	}
 	if err != nil {
 		return api.Upload{}, false, err
@@ -226,6 +219,22 @@ func (s *Service) Create(ctx context.Context, account protocol.ID, key string, r
 		return api.Upload{}, false, api.Error{Code: api.Conflict, Message: "This idempotency key was already used for a different upload"}
 	}
 	return upload, created, nil
+}
+
+func (s *Service) admit(ctx context.Context, t database.Transfer) (database.Transfer, bool, error) {
+	available, err := s.store.Available()
+	if err != nil {
+		return database.Transfer{}, false, err
+	}
+	available = max(0, available-s.policy.MinFreeBytes)
+	if err := s.store.CreateUpload(t.ID); err != nil {
+		return database.Transfer{}, false, err
+	}
+	recorded, created, err := s.repo.CreateTransfer(ctx, t, database.Capacity{Global: s.policy.GlobalBytes, Account: s.policy.UserBytes, Available: available})
+	if err != nil || !created {
+		s.store.RemoveUpload(t.ID) // a replay keeps its original file
+	}
+	return recorded, created, err
 }
 
 func (s *Service) transfer(ctx context.Context, account, upload protocol.ID) (database.Transfer, error) {
@@ -253,6 +262,12 @@ func (s *Service) Missing(ctx context.Context, account, upload protocol.ID) (api
 	}
 	if t.State == protocol.UploadCancelled || t.State == protocol.UploadExpired || (t.State == protocol.UploadOpen && !t.ExpiresAt.After(s.now())) {
 		return api.MissingChunks{}, errGone
+	}
+	// A client that asks what is missing is resuming this upload.
+	if t.State == protocol.UploadOpen {
+		if err := s.repo.ExtendUpload(ctx, account, upload, s.now(), s.now().Add(Lifetime)); err != nil {
+			return api.MissingChunks{}, err
+		}
 	}
 	stored, err := s.repo.StoredChunks(ctx, account, upload)
 	if err != nil {
@@ -338,7 +353,7 @@ func (s *Service) PutChunk(ctx context.Context, account, upload protocol.ID, ind
 		}
 		chunk := database.StoredChunk{Index: index, Bytes: length, Digest: digest, Offset: offset}
 		s.mu.Lock()
-		existing, created, err = s.repo.RecordChunk(ctx, account, upload, chunk, s.now())
+		existing, created, err = s.repo.RecordChunk(ctx, account, upload, chunk, s.now(), s.now().Add(Lifetime))
 		s.mu.Unlock()
 		if errors.Is(err, database.ErrUploadClosed) {
 			err = errGone

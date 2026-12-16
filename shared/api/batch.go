@@ -53,10 +53,12 @@ func (c Capabilities) BatchLimits() BatchLimits {
 	return BatchLimits{MaxFiles: min(c.Batch.MaxFiles, MaxBatchFiles), MaxBytes: min(c.Batch.MaxBytes, MaxBatchBytes), MaxHeaderBytes: min(c.Batch.MaxHeaderBytes, MaxBatchHeaderBytes)}
 }
 
-// BatchTimeout is the time both peers allow a batch body of n bytes: the
-// usual 30 seconds, plus 30 seconds for every 4 MiB.
+// BatchTimeout is the time both peers allow a batch body of n bytes: five
+// minutes, plus 30 seconds for every 4 MiB. The cost of a batch follows its
+// file count more than its bytes, so the base covers MaxBatchFiles files
+// that each take tens of milliseconds to store on slow storage.
 func BatchTimeout(n int64) time.Duration {
-	return 30 * time.Second * time.Duration(1+max(n, 0)/(4<<20))
+	return 5*time.Minute + 30*time.Second*time.Duration(max(n, 0)/(4<<20))
 }
 
 type BatchUploadFile struct {

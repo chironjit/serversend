@@ -62,18 +62,27 @@ func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme+"://"+r.URL.Host != t.primary {
 		return nil, errors.New("unapproved request origin")
 	}
+	// Routes that failed to connect rest for ten seconds while another can
+	// serve. When none can, the one that has rested longest is tried anyway:
+	// a request is never refused without an attempt.
 	t.mu.Lock()
-	start := t.selected
+	now := time.Now()
+	var order []int
+	oldest := -1
+	for offset := range t.routes {
+		i := (t.selected + offset) % len(t.routes)
+		if !now.Before(t.failed[i]) {
+			order = append(order, i)
+		} else if oldest < 0 || t.failed[i].Before(t.failed[oldest]) {
+			oldest = i
+		}
+	}
+	if len(order) == 0 {
+		order = []int{oldest}
+	}
 	t.mu.Unlock()
 	var last error
-	for offset := range t.routes {
-		i := (start + offset) % len(t.routes)
-		t.mu.Lock()
-		blocked := time.Now().Before(t.failed[i])
-		t.mu.Unlock()
-		if blocked {
-			continue
-		}
+	for _, i := range order {
 		route := t.routes[i]
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		_, err := route.connection(ctx)
@@ -107,16 +116,10 @@ func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		target, _ := url.Parse(route.origin)
 		request.URL.Scheme, request.URL.Host = target.Scheme, target.Host
 		request.Host = target.Host
-		response, err := route.RoundTrip(request)
-		if err != nil && r.Context().Err() == nil {
-			t.mu.Lock()
-			t.failed[i] = time.Now().Add(10 * time.Second)
-			t.mu.Unlock()
-		}
-		return response, err
-	}
-	if last == nil {
-		last = errors.New("approved routes are temporarily unavailable")
+		// A request that fails on a working connection says nothing about the
+		// route. The route's transport drops a dead connection itself, and the
+		// next request then fails to connect above.
+		return route.RoundTrip(request)
 	}
 	if len(t.routes) > 1 {
 		t.log.log("warn", "no approved route is reachable", "origin", t.primary, "error", last)

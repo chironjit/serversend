@@ -68,16 +68,17 @@ func (s *Service) Catalog(ctx context.Context, account, parent protocol.ID) (api
 	return s.CatalogPage(ctx, account, parent, api.PageRequest{Limit: api.MaxPageSize})
 }
 
-// CatalogPage uses keyset pagination at one account catalog revision. Any
-// concurrent catalog mutation explicitly expires the continuation; callers
-// discard their partial listing and start a fresh snapshot.
+// CatalogPage uses keyset pagination by entry ID. A listing survives
+// concurrent catalog changes, which an account that is uploading makes
+// constantly: every page reports the revision of the first, so the caller
+// sees afterwards that the catalog moved on and can refresh.
 func (s *Service) CatalogPage(ctx context.Context, account, parent protocol.ID, request api.PageRequest) (api.CatalogPage, error) {
 	if request.Validate() != nil || account.Validate() != nil || parent != "" && parent.Validate() != nil {
 		return api.CatalogPage{}, api.Error{Code: api.InvalidRequest, Message: "Invalid catalog query"}
 	}
 	cursor := catalogCursor{Instance: s.catalogInstance, Account: account, Parent: parent, Limit: request.Limit, Snapshot: newID(), Expires: s.now().Add(catalogSnapshotLifetime).Unix()}
-	var expected *uint64
-	if request.Cursor != "" {
+	continued := request.Cursor != ""
+	if continued {
 		var err error
 		cursor, err = s.openCatalogCursor(request.Cursor, account, parent, request.Limit)
 		if err != nil {
@@ -86,11 +87,13 @@ func (s *Service) CatalogPage(ctx context.Context, account, parent protocol.ID, 
 		if cursor.Kind != "" {
 			return api.CatalogPage{}, api.Error{Code: api.InvalidRequest, Message: "Wrong continuation type"}
 		}
-		expected = &cursor.Revision
 	}
-	current, files, err := s.repo.CatalogWindow(ctx, account, parent, cursor.After, expected, request.Limit+1)
+	current, files, err := s.repo.CatalogWindow(ctx, account, parent, cursor.After, request.Limit+1)
 	if err != nil {
 		return api.CatalogPage{}, err
+	}
+	if continued {
+		current = cursor.Revision
 	}
 	page := api.CatalogPage{Page: api.Page{Snapshot: cursor.Snapshot}, CatalogRevision: revision(current), Entries: []api.CatalogEntry{}}
 	more := len(files) > request.Limit

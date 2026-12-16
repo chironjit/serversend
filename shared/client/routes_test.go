@@ -36,7 +36,37 @@ func TestApprovedRoutesValidationAndFailureCache(t *testing.T) {
 	for i := range routes.failed {
 		routes.failed[i] = time.Now().Add(time.Minute)
 	}
-	if _, err = c.Password(t.Context(), "user", "never-send"); err == nil || !strings.Contains(err.Error(), "temporarily unavailable") {
-		t.Fatal("cached failed routes probed", err)
+	// With every route resting, the request is still attempted rather than refused.
+	routes.failed[1] = time.Now().Add(time.Second)
+	if _, err = c.Password(t.Context(), "user", "never-send"); err == nil || strings.Contains(err.Error(), "temporarily unavailable") {
+		t.Fatal("request refused without an attempt", err)
+	}
+	if !routes.failed[1].After(time.Now().Add(5*time.Second)) || !routes.failed[0].After(time.Now().Add(30*time.Second)) {
+		t.Fatal("the longest-rested route was not the one tried")
+	}
+}
+
+// One failed request on a working connection must not make the next wait.
+func TestFailedRequestDoesNotBlockTheRoute(t *testing.T) {
+	tcp, _ := dualTransportFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Test") == "abort" {
+			panic(http.ErrAbortHandler)
+		}
+		testPasswordResponse(w)
+	}), false)
+	c, err := NewWithOptions(tcp.URL, fingerprint(tcp.Certificate()), TransportOptions{PreferHTTP3: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	c.http.Transport = &routeTransport{log: c.log, primary: tcp.URL, routes: []*adaptiveTransport{c.http.Transport.(*adaptiveTransport)}, failed: make([]time.Time, 1)}
+	for _, kind := range []string{"abort", "", "abort", ""} {
+		response, err := c.do(t.Context(), call{method: "POST", path: "/auth/password", header: http.Header{"Test": {kind}}})
+		if err == nil {
+			response.Body.Close()
+		}
+		if (err != nil) != (kind == "abort") {
+			t.Fatalf("%q request: %v", kind, err)
+		}
 	}
 }

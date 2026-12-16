@@ -148,7 +148,8 @@ func TestBatchLimitsAreNegotiated(t *testing.T) {
 	if (BatchUploadRequest{Files: []BatchUploadFile{file('a', "7", true)}}).Validate(limits, two) == nil {
 		t.Fatal("accepted a resolved target with an expected head")
 	}
-	if BatchTimeout(1<<20) != 30*time.Second || BatchTimeout(MaxBatchBytes) != 270*time.Second {
+	// A full batch of small files must fit at 50 ms a file.
+	if BatchTimeout(1<<20) < MaxBatchFiles*50*time.Millisecond || BatchTimeout(MaxBatchBytes) != BatchTimeout(0)+4*time.Minute {
 		t.Fatalf("timeouts: %v %v", BatchTimeout(1<<20), BatchTimeout(MaxBatchBytes))
 	}
 }

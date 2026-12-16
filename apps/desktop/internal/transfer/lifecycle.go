@@ -28,7 +28,7 @@ func (m *Manager) SetPaused(paused bool) error {
 	q.mu.Unlock()
 	m.record("info", "all transfers pause changed", "paused", paused)
 	if paused {
-		return q.suspend()
+		return q.hold()
 	}
 	q.notify()
 	return nil

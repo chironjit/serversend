@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/chironjit/serversend/apps/server/internal/auth"
@@ -106,11 +107,20 @@ func writeFailure(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, 413, api.RequestTooLarge, "Request body exceeds the server's advertised limit")
 	case r.Context().Err() != nil:
 		writeError(w, r, 503, api.Unavailable, "Request was interrupted; try again")
-	default:
+	case errors.Is(err, syscall.ENOSPC) || strings.Contains(err.Error(), "database or disk is full"):
 		logFailure(r, err)
-		writeError(w, r, 500, api.InternalError, "The server could not complete this request; try again or contact the server operator")
+		writeError(w, r, api.CapacityExhausted.HTTPStatus(), api.CapacityExhausted, "The server's storage is full; free space on the server and try again")
+	default:
+		// Storage and database failures here are usually momentary (a busy
+		// database, a slow or briefly failing disk), and clients give up for
+		// good on anything they are not told to retry.
+		logFailure(r, err)
+		w.Header().Set("Retry-After", strconv.Itoa(failureRetrySeconds))
+		writeJSON(w, r, 503, api.ErrorResponse{Error: api.Error{Code: api.Unavailable, Message: "The server could not complete this request; it can be tried again", RetryAfterSeconds: failureRetrySeconds}})
 	}
 }
+
+const failureRetrySeconds = 5
 
 // serveSessions turns a verified second factor into a device session, and
 // ends one. Sign-in uses the restricted challenge, never an existing session.
@@ -487,7 +497,10 @@ func monitorSession(w http.ResponseWriter, r *http.Request, accounts *auth.Servi
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if _, err := accounts.Authorize(ctx, token); err != nil {
+				// Only a rejected session cuts the request off. The handler
+				// finishing cancels this check, and a busy database can fail
+				// it; neither may discard a response that is being sent.
+				if _, err := accounts.Authorize(ctx, token); errors.Is(err, auth.ErrCredentials) && ctx.Err() == nil {
 					cancel()
 					controller := http.NewResponseController(w)
 					_ = controller.SetReadDeadline(time.Now())
