@@ -115,5 +115,6 @@ Desktop and server from the same release tag are the only tested combination: CI
 | Release | Server schema | Desktop schema | Identity protocol | Tested with |
 | --- | --- | --- | --- | --- |
 | v0.5.0 | 14 | 3 | 1 | Same-release desktop and server |
+| v0.5.1 | 14 | 3 | 1 | Same-release desktop and server |
 
 Add a row for each release. Upgrades from every earlier server schema are covered by `TestServerUpgradeEveryPriorSchema`; the pre-upgrade backup and downgrade restore by `TestUpgradeRequiresBackupAndDowngradeRestoresPriorSchema`.
