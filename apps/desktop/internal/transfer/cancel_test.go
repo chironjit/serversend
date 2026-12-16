@@ -203,8 +203,8 @@ func TestCancelBatchStopsScanAndSkipsQueuedFiles(t *testing.T) {
 	if err := m.StartFolderUpload(dir, ""); err != nil {
 		t.Fatal(err)
 	}
-	// The scan blocks on the full queue until cancelled.
-	for deadline := time.Now().Add(10 * time.Second); len(m.queue) < 2; {
+	// The scan blocks on the full queue, its third file registered, until cancelled.
+	for deadline := time.Now().Add(10 * time.Second); len(m.queue) < 2 || m.Batches()[0].Files < 3; {
 		if time.Now().After(deadline) {
 			t.Fatal("scan did not fill the queue")
 		}
