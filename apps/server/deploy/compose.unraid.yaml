@@ -1,7 +1,7 @@
 name: serversend
 services:
   server:
-    image: ${SERVER_SEND_IMAGE:-ghcr.io/chironjit/serversend:0.4}
+    image: ${SERVER_SEND_IMAGE:-ghcr.io/chironjit/serversend:0.5}
     container_name: serversend
     restart: unless-stopped
     read_only: true

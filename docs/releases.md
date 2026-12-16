@@ -25,8 +25,8 @@ Never move/reuse a published tag or overwrite an exact image version; the publis
 
 | Image tag | Meaning |
 | --- | --- |
-| `ghcr.io/chironjit/serversend:0.4.0` | Exact release, retained by policy |
-| `ghcr.io/chironjit/serversend:0.4` | Moves with patch releases in the 0.4 series; recommended for Unraid testing |
+| `ghcr.io/chironjit/serversend:0.5.0` | Exact release, retained by policy |
+| `ghcr.io/chironjit/serversend:0.5` | Moves with patch releases in the 0.5 series; recommended for Unraid testing |
 | `ghcr.io/chironjit/serversend:latest` | Moves with every release, including new feature series |
 
 The workflow does not enforce registry immutability; use an image digest if you need a cryptographically fixed deployment. Protect release Git tags against deletion/force updates in GitHub repository rulesets. Only maintainers should be able to push release tags.
@@ -60,20 +60,20 @@ Confirm authentication still works for Unraid's scheduled updater after reboot; 
 Use the versioned template `apps/server/deploy/unraid/serversend.xml` (or the Docker tab's saved container template) for the simplest integration with Unraid updates. Follow [Unraid network testing](unraid-testing.md) for directories, ownership and mappings, with these changes:
 
 ```sh
-docker pull ghcr.io/chironjit/serversend:0.4
+docker pull ghcr.io/chironjit/serversend:0.5
 ```
 
-Set **Repository** to `ghcr.io/chironjit/serversend:0.4`. Keep TCP/UDP host/container ports both `58443`, the four paths, `SERVER_SEND_TLS_IPS`, and the extra parameters from that guide. No image tarball transfer is needed. For initial administrator bootstrap, replace `serversend:dev` in the guide's `docker run` command with `ghcr.io/chironjit/serversend:0.4`.
+Set **Repository** to `ghcr.io/chironjit/serversend:0.5`. Keep TCP/UDP host/container ports both `58443`, the four paths, `SERVER_SEND_TLS_IPS`, and the extra parameters from that guide. No image tarball transfer is needed. For initial administrator bootstrap, replace `serversend:dev` in the guide's `docker run` command with `ghcr.io/chironjit/serversend:0.5`.
 
 An existing Unraid installation only needs its Repository changed; preserve its paths and settings and do not bootstrap again. An existing local-computer Docker install is a separate server unless you deliberately migrate its complete persistent storage while stopped.
 
-The Compose example now defaults to the `0.4` GHCR channel. Set `SERVER_SEND_IMAGE=serversend:dev` in its env file to keep using a locally loaded development image. Choose either Unraid's template or Compose to manage the container, not both.
+The Compose example now defaults to the `0.5` GHCR channel. Set `SERVER_SEND_IMAGE=serversend:dev` in its env file to keep using a locally loaded development image. Choose either Unraid's template or Compose to manage the container, not both.
 
 ## Updates
 
 Unraid's **Docker → Check for Updates → Apply Update** pulls a changed image and recreates the container with its saved settings. A moving tag enables detection; restarting a container alone does not fetch an update. Autostart means start at boot, not auto-update.
 
-For unattended updates, an optional third-party Unraid plugin is **CA Auto Update Applications** by Squid. If you choose to install it through Community Applications, enable scheduled Docker updates only for `serversend`, select a quiet time and enable notifications. This repository does not install that plugin or change your Unraid settings. A `0.4` subscription stays on that series; change it deliberately to `0.5` for a new feature series. `latest` follows all releases.
+For unattended updates, an optional third-party Unraid plugin is **CA Auto Update Applications** by Squid. If you choose to install it through Community Applications, enable scheduled Docker updates only for `serversend`, select a quiet time and enable notifications. This repository does not install that plugin or change your Unraid settings. A `0.5` subscription stays on that series; change it deliberately to `0.6` for a new feature series. `latest` follows all releases.
 
 Updates interrupt active transfers; the desktop resumes them after reconnecting. If the new image migrates the database schema, startup first writes a full stopped-server backup to `SERVER_SEND_UPGRADE_BACKUP_DIR` (`/backups` in the template and Compose files) and refuses to migrate without that setting. The backup volume needs room for a complete copy. Rolling back after a migration means restoring that backup with the previous image; see [upgrades and downgrades](backup-restore.md#upgrades-and-downgrades).
 
@@ -88,7 +88,7 @@ Do not delete volumes or host directories. Accounts, TLS identity and uploaded d
 
 ## Subsequent releases and version inspection
 
-Use `make release` for each subsequent patch. The workflow moves the series channel (for example `0.4`) and `latest` after checks pass. You do not rebuild on Unraid. Moving to a new minor version publishes a new series channel; a `0.4` deployment stays on `0.4` until you deliberately change it.
+Use `make release` for each subsequent patch. The workflow moves the series channel (for example `0.5`) and `latest` after checks pass. You do not rebuild on Unraid. Moving to a new minor version publishes a new series channel; a `0.5` deployment stays on `0.5` until you deliberately change it.
 
 Inspect the image actually used by the running container, even if a newer image has been pulled:
 
@@ -114,6 +114,6 @@ Desktop and server from the same release tag are the only tested combination: CI
 
 | Release | Server schema | Desktop schema | Identity protocol | Tested with |
 | --- | --- | --- | --- | --- |
-| Unreleased (after v0.4.12) | 14 | 3 | 1 | Same-release desktop and server |
+| v0.5.0 | 14 | 3 | 1 | Same-release desktop and server |
 
 Add a row for each release. Upgrades from every earlier server schema are covered by `TestServerUpgradeEveryPriorSchema`; the pre-upgrade backup and downgrade restore by `TestUpgradeRequiresBackupAndDowngradeRestoresPriorSchema`.

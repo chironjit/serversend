@@ -66,7 +66,7 @@ Or copy the versioned template `apps/server/deploy/unraid/serversend.xml` to `/b
 | Field | Value |
 | --- | --- |
 | Name | `serversend` |
-| Repository | `ghcr.io/chironjit/serversend:latest` (or `:0.4` to stay on the 0.4 series) |
+| Repository | `ghcr.io/chironjit/serversend:latest` (or `:0.5` to stay on the 0.5 series) |
 | Network Type | Bridge |
 | WebUI | `https://[IP]:[PORT:58443]/admin/` |
 | Extra Parameters | `--read-only --cap-drop=ALL --security-opt=no-new-privileges --stop-timeout=15` |

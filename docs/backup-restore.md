@@ -26,7 +26,7 @@ On Unraid, with the container stopped and the three host directories empty (owne
 docker run --rm --network none --read-only -e SERVER_SEND_TLS_IPS=192.168.1.10 \
   -v /mnt/user/appdata/serversend/config:/config -v /mnt/user/serversend/data:/data \
   -v /mnt/user/serversend/staging:/staging -v /mnt/user/serversend-backups:/backups:ro \
-  ghcr.io/chironjit/serversend:0.4 -restore /backups/NAME -restore-as replace
+  ghcr.io/chironjit/serversend:0.5 -restore /backups/NAME -restore-as replace
 ```
 
 Restore drill: restore into three new directories, start the same image version on an isolated network, compare the server identity and certificate, sign in with the restored account/TOTP material, browse the catalog and download representative empty, small and multi-chunk files, comparing hashes with the originals. Stop the drill instance before resuming the original.

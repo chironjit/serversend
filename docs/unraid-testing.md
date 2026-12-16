@@ -49,7 +49,7 @@ The versioned template `apps/server/deploy/unraid/serversend.xml` holds these se
 
 Do not enable privileged mode. Enable Autostart after setup. Unraid saves this template, including mappings and settings, for later recreations. If using Tailscale too, supply LAN and Tailscale IPv4 addresses comma-separated in `SERVER_SEND_TLS_IPS`.
 
-Alternatively, if Docker Compose is already available, copy `apps/server/deploy/compose.unraid.yaml` and `unraid.env.example` to a persistent directory. Rename the env example `serversend.env`, edit the IP once, and use `SERVER_SEND_IMAGE=serversend:dev` for the locally loaded image (the default is the published GHCR `0.4` channel), then run:
+Alternatively, if Docker Compose is already available, copy `apps/server/deploy/compose.unraid.yaml` and `unraid.env.example` to a persistent directory. Rename the env example `serversend.env`, edit the IP once, and use `SERVER_SEND_IMAGE=serversend:dev` for the locally loaded image (the default is the published GHCR `0.5` channel), then run:
 
 ```sh
 docker compose --env-file serversend.env -f compose.unraid.yaml up -d
