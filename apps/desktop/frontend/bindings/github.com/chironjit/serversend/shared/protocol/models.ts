@@ -30,6 +30,12 @@ export type Revision = string;
 
 export interface StandardMetadata {
     "name": string;
+
+    /**
+     * LinkTarget marks a stored symbolic link: an empty file whose target is
+     * kept as text. It is never opened, resolved or created on the server.
+     */
+    "link_target"?: string;
 }
 
 export enum StorageMode {

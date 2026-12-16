@@ -270,6 +270,7 @@ func (m *Manager) OpenProfile(ctx context.Context, origin string) (Account, erro
 	m.client = c
 	m.privateMode = profile.PrivateDefault
 	c.SetAppVersion(m.version)
+	c.SetLogger(m.record)
 	c.SetInstallationID(profile.InstallationID)
 	m.configureStoreLocked(c)
 	m.password = ""
@@ -296,6 +297,7 @@ func (m *Manager) OpenProfile(ctx context.Context, origin string) (Account, erro
 	c.SetCredentialStore(func(state client.CredentialState) error { return storeCredentials(origin, profile.Trust, state) })
 	err = c.RestoreCredentials(ctx, state)
 	if err != nil && !errors.Is(err, client.ErrTOTPRequired) {
+		m.recordFailure("restoring the saved sign-in", c, err)
 		return Account{}, message(err)
 	}
 	current, _ := c.Account()
@@ -389,6 +391,7 @@ func (m *Manager) SessionStatus(ctx context.Context) (Step, error) {
 		return Step{Next: "password"}, nil
 	}
 	if err != nil {
+		m.recordFailure("session check", c, err)
 		return Step{}, message(err)
 	}
 	return Step{Next: "files"}, nil
@@ -401,6 +404,7 @@ func (m *Manager) CompleteReauthentication(ctx context.Context, code string) (Ac
 		return Account{}, err
 	}
 	if err = c.Reauthenticate(ctx, strings.TrimSpace(code)); err != nil {
+		m.recordFailure("reauthentication", c, err)
 		return Account{}, message(err)
 	}
 	session, _ := c.Account()

@@ -25,13 +25,13 @@ func (s *Server) ServeTransports(ctx context.Context, tcp net.Listener, udp net.
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	handler := httpapi.New(s.ready, httpapi.WithIdentity(s.signIdentity), httpapi.WithAuthentication(s.accounts), httpapi.WithTransfers(s.transfers), httpapi.WithHTTP3(), httpapi.WithLogs(s.logs), httpapi.WithCA(s.ca))
+	handler := httpapi.New(s.ready, httpapi.WithIdentity(s.signIdentity), httpapi.WithAuthentication(s.accounts), httpapi.WithTransfers(s.transfers), httpapi.WithHTTP3(), httpapi.WithLogs(s.logs), httpapi.WithCA(s.ca), httpapi.WithRequestTimeout(s.requestTimeout))
 	return s.serveTransports(ctx, cancel, tcp, udp, handler)
 }
 
 func (s *Server) serveTransports(ctx context.Context, cancel context.CancelFunc, tcp net.Listener, udp net.PacketConn, handler http.Handler) error {
 	h3 := &http3.Server{
-		Handler: requestDeadlines(handler, 30*time.Second), TLSConfig: s.tls.Clone(),
+		Handler: requestDeadlines(handler, s.requestTimeout), TLSConfig: s.tls.Clone(),
 		QUICConfig: &quic.Config{
 			Allow0RTT:                  false,
 			HandshakeIdleTimeout:       5 * time.Second,
@@ -101,6 +101,8 @@ drain:
 	return nil
 }
 
+// requestDeadlines gives HTTP/3 requests the same total deadline as the
+// HTTP/2 server. File body handlers extend it while bytes keep moving.
 func requestDeadlines(handler http.Handler, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		controller := http.NewResponseController(w)

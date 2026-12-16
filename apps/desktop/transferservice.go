@@ -6,7 +6,10 @@ import (
 	"github.com/chironjit/serversend/shared/api"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 
+	"github.com/chironjit/serversend/apps/desktop/internal/applog"
 	"github.com/chironjit/serversend/apps/desktop/internal/transfer"
 	"github.com/chironjit/serversend/shared/client"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,7 +31,31 @@ func NewTransferService(ctx context.Context) *TransferService {
 		}
 	})
 	manager.SetAppVersion(currentVersion)
+	// Without a data directory there is no log; the app still runs.
+	if dir, err := transfer.DataDir(); err == nil {
+		log := applog.Open(dir)
+		manager.SetLog(log)
+		log.Log("info", "application started", "version", currentVersion, "os", runtime.GOOS, "arch", runtime.GOARCH)
+		if health := manager.QueueHealth(); health != "" {
+			log.Log("error", "queue storage unavailable", "error", health)
+		}
+	}
 	return &TransferService{manager: manager}
+}
+
+// LogPath is the local diagnostic log file, or "" when there is none.
+func (s *TransferService) LogPath() string { return s.manager.LogPath() }
+
+// ShowLog reveals the diagnostic log in the system file manager.
+func (s *TransferService) ShowLog() error {
+	path := s.manager.LogPath()
+	if path == "" {
+		return errors.New("the log is unavailable on this device")
+	}
+	if _, err := os.Lstat(path); err != nil {
+		path = filepath.Dir(path) // nothing logged yet
+	}
+	return application.Get().Env.OpenFileManager(path, true)
 }
 
 func (s *TransferService) Probe(ctx context.Context, address string) (client.ServerProbe, error) {

@@ -27,6 +27,8 @@ type Capabilities struct {
 	PrivateFormats   []string                `json:"private_formats,omitempty"`
 	// Features lists optional endpoints; older peers ignore unknown entries.
 	Features []string `json:"features,omitempty"`
+	// Batch is absent from servers with the legacy batch limits.
+	Batch *BatchLimits `json:"batch,omitempty"`
 }
 
 func (c Capabilities) Supports(feature string) bool {
@@ -44,6 +46,11 @@ func (c Capabilities) Validate() error {
 	}
 	if err := c.Limits.Validate(); err != nil {
 		return err
+	}
+	if c.Batch != nil {
+		if err := c.Batch.Validate(); err != nil {
+			return err
+		}
 	}
 	if len(c.Transports) == 0 {
 		return errors.New("at least one transport is required")

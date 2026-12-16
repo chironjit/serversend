@@ -236,11 +236,7 @@ func (c *Client) UploadPrivateResumable(ctx context.Context, path, stage string,
 		return api.FinalizeResult{}, err
 	}
 	defer f.Close()
-	capacity := int64(1)
-	for _, chunk := range cp.Manifest.Chunks {
-		capacity = max(capacity, chunk.Bytes)
-	}
-	buffer := make([]byte, capacity)
+	unlocked := func() error { _, e := c.VaultKey(); return e }
 	for round := 0; round <= len(cp.Manifest.Chunks); round++ {
 		var missing api.MissingChunks
 		err = retryTransfer(ctx, func() error {
@@ -255,18 +251,11 @@ func (c *Client) UploadPrivateResumable(ctx context.Context, path, stage string,
 		if len(missing.Missing) == 0 {
 			return c.finalizeCheckpoint(ctx, cp, save)
 		}
-		for _, r := range missing.Missing {
-			for i := r.Start; i < r.End; i++ {
-				if _, err = c.VaultKey(); err != nil {
-					return api.FinalizeResult{}, err
-				}
-				if err = c.sendCheckpointChunk(ctx, f, buffer, cp, i, save, progress); err != nil {
-					if errors.Is(err, ErrSourceChanged) {
-						return c.restartPrivate(ctx, cp, save)
-					}
-					return api.FinalizeResult{}, err
-				}
+		if err = c.sendCheckpointChunks(ctx, f, cp, missing.Missing, unlocked, save, progress); err != nil {
+			if errors.Is(err, ErrSourceChanged) {
+				return c.restartPrivate(ctx, cp, save)
 			}
+			return api.FinalizeResult{}, err
 		}
 	}
 	return api.FinalizeResult{}, errors.New("private upload made no progress")

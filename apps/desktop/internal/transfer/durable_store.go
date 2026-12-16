@@ -34,6 +34,8 @@ type durablePayload struct {
 	DownloadReady     bool
 	CancelDisposition string
 	CancelReason      string
+	// Pruned marks a done task reduced to the fields still read (maintenance.go).
+	Pruned bool `json:",omitempty"`
 }
 type durableTask struct {
 	secret                   vault.Key
@@ -256,7 +258,7 @@ func (s *durableStore) claimWithPrivate(ctx context.Context, scope protocol.Scop
 
 // Small uploads are claimed together so their requests coalesce into batches.
 const (
-	smallGroupFiles = 64
+	smallGroupFiles = 256
 	smallGroupBytes = 8 << 20
 )
 
@@ -307,18 +309,7 @@ func (s *durableStore) claimSmall(ctx context.Context, lead durableTask, exclude
 	return tasks, err
 }
 func (s *durableStore) save(ctx context.Context, t durableTask) error {
-	var payload []byte
-	var err error
-	if t.Payload.Private && t.secret != (vault.Key{}) {
-		raw, e := json.Marshal(t.Payload)
-		if e != nil {
-			return e
-		}
-		payload, err = json.Marshal(durablePayload{Private: true, SealedScope: t.Payload.SealedScope, Sealed: vault.Seal(t.secret, raw, []byte("serversend-private-queue-v1"))})
-		clear(raw)
-	} else {
-		payload, err = s.encode(t.Payload)
-	}
+	payload, err := s.seal(t.Payload, t.secret)
 	if err != nil {
 		return err
 	}
@@ -326,6 +317,20 @@ func (s *durableStore) save(ctx context.Context, t durableTask) error {
 	// active state, so a late response cannot undo a persisted user decision.
 	_, err = s.db.ExecContext(ctx, `UPDATE transfer_tasks SET payload=?,done=?,total=? WHERE id=?`, payload, t.Done, t.Total, t.ID)
 	return err
+}
+
+// seal encodes a payload, using the key a private task was opened with so
+// that its checkpoints survive the vault locking meanwhile.
+func (s *durableStore) seal(p durablePayload, secret vault.Key) ([]byte, error) {
+	if !p.Private || secret == (vault.Key{}) {
+		return s.encode(p)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(raw)
+	return json.Marshal(durablePayload{Private: true, SealedScope: p.SealedScope, Pruned: p.Pruned, Sealed: vault.Seal(secret, raw, []byte("serversend-private-queue-v1"))})
 }
 
 const privateAttention = "Private transfer needs attention; unlock and retry"
@@ -339,6 +344,21 @@ func privateSafe(state, msg string) bool {
 func (s *durableStore) finish(ctx context.Context, t durableTask, state, msg string, retry int64) error {
 	if t.Payload.Private && !privateSafe(state, msg) {
 		msg = privateAttention
+	}
+	// A done task never runs again, so its checkpoint is dropped with the outcome.
+	if state == "done" {
+		if payload, err := s.pruned(t); err == nil {
+			return sqlite.Write(ctx, s.db, func(tx *sql.Tx) error {
+				result, err := tx.ExecContext(ctx, `UPDATE transfer_tasks SET state=?,error=?,retry_at=?,attempts=attempts+1,done=?,total=? WHERE id=? AND state='active'`, state, msg, retry, t.Done, t.Total, t.ID)
+				if err != nil {
+					return err
+				}
+				if n, _ := result.RowsAffected(); n == 0 {
+					return nil
+				}
+				return replacePayload(ctx, tx, t.ID, payload)
+			})
+		}
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE transfer_tasks SET state=?,error=?,retry_at=?,attempts=attempts+1,done=?,total=? WHERE id=? AND state='active'`, state, msg, retry, t.Done, t.Total, t.ID)
 	return err
@@ -411,8 +431,11 @@ func (s *durableStore) children(ctx context.Context, parent durableTask, childre
 		return err
 	})
 }
+
+// items lists recent tasks. Skipped tasks are left out: each selection
+// reports them as a count with reasons instead (see skipReasons).
 func (s *durableStore) items(ctx context.Context, scope protocol.Scope) ([]Item, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t JOIN transfer_batches b ON b.id=t.batch_id WHERE b.server_id=? AND b.account_id=? ORDER BY (t.state IN ('active','cancelling')) DESC,t.id DESC LIMIT 200`, scope.ServerID, scope.AccountID)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t JOIN transfer_batches b ON b.id=t.batch_id WHERE b.server_id=? AND b.account_id=? AND t.state<>'skipped' ORDER BY (t.state IN ('active','cancelling')) DESC,t.id DESC LIMIT 200`, scope.ServerID, scope.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -486,7 +509,7 @@ func (s *durableStore) control(ctx context.Context, scope protocol.Scope, id int
 		default:
 			return errors.New("unknown queue action")
 		}
-		if !batch && action == "unencrypted" {
+		if !batch && (action == "unencrypted" || action == "retry") {
 			if _, err := tx.ExecContext(ctx, `UPDATE transfer_batches SET finished_at=0 WHERE id=(SELECT batch_id FROM transfer_tasks WHERE id=?)`, id); err != nil {
 				return err
 			}
@@ -680,7 +703,7 @@ func (s *durableStore) encode(p durablePayload) ([]byte, error) {
 		return nil, err
 	}
 	defer clear(raw)
-	return json.Marshal(durablePayload{Private: true, SealedScope: p.SealedScope, Sealed: vault.Seal(k, raw, []byte("serversend-private-queue-v1"))})
+	return json.Marshal(durablePayload{Private: true, SealedScope: p.SealedScope, Pruned: p.Pruned, Sealed: vault.Seal(k, raw, []byte("serversend-private-queue-v1"))})
 }
 func (s *durableStore) decode(raw []byte, p *durablePayload, keys ...*vault.Key) error {
 	if err := json.Unmarshal(raw, p); err != nil {

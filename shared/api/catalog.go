@@ -11,6 +11,13 @@ type EntryKind string
 const (
 	File      EntryKind = "file"
 	Directory EntryKind = "directory"
+	// Link is a stored symbolic link: a file whose current version is empty
+	// and carries a link target. Servers report it only to clients that ask
+	// with links=1; other clients see an empty file.
+	Link EntryKind = "link"
+
+	// FeatureLinks advertises stored symbolic links.
+	FeatureLinks = "links"
 )
 
 type CatalogEntry struct {
@@ -47,7 +54,7 @@ func (e CatalogEntry) Validate(privateFormats []string) error {
 		return errors.New("visible entries need a positive head revision")
 	}
 	switch e.Kind {
-	case File:
+	case File, Link:
 		if err := e.HeadVersionID.Validate(); err != nil {
 			return err
 		}
@@ -61,6 +68,14 @@ func (e CatalogEntry) Validate(privateFormats []string) error {
 	if e.Mode == protocol.Standard {
 		if e.Standard == nil || e.Private != nil {
 			return errors.New("standard entry requires only standard metadata")
+		}
+		if (e.Kind == Link) != (e.Standard.LinkTarget != "") {
+			return errors.New("only a link entry has a link target")
+		}
+		if e.Kind == Link {
+			if err := protocol.ValidateLinkTarget(e.Standard.LinkTarget); err != nil {
+				return err
+			}
 		}
 		return protocol.ValidateName(e.Standard.Name)
 	}

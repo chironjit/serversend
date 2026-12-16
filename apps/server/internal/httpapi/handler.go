@@ -25,7 +25,8 @@ func Capabilities() api.Capabilities {
 			MinChunkBytes: 1 << 20, MaxChunkBytes: 8 << 20,
 			MaxRequestBytes: 8 << 20, MaxManifestBytes: 1 << 20, MaxChunks: 1 << 20,
 		},
-		Features:         []string{api.FeatureBatchUpload},
+		Features:         []string{api.FeatureBatchUpload, api.FeatureBatchTarget, api.FeatureLinks},
+		Batch:            &api.BatchLimits{MaxFiles: api.MaxBatchFiles, MaxBytes: api.MaxBatchBytes, MaxHeaderBytes: api.MaxBatchHeaderBytes},
 		ManifestVersions: []uint16{1}, PrivateFormats: vault.Formats,
 	}
 }
@@ -40,7 +41,7 @@ func New(ready func(context.Context) error, settings ...Option) http.Handler {
 	admin := adminHandler()
 	var transfers *transferRoutes
 	if opts.authentication != nil && opts.transfers != nil {
-		transfers = newTransferRoutes(opts.authentication, opts.transfers)
+		transfers = newTransferRoutes(opts.authentication, opts.transfers, opts.timeout)
 	}
 	var visible func(http.ResponseWriter, *http.Request) bool
 	if opts.authentication != nil && opts.transfers != nil {

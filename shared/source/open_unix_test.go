@@ -3,6 +3,7 @@
 package source
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -124,5 +125,62 @@ func TestPermissionFailureIsNotASkip(t *testing.T) {
 	}
 	if _, ok := Skipped(err); ok {
 		t.Fatal("permission error hidden as policy skip")
+	}
+}
+
+func TestReadLinkReturnsTargetTextWithoutFollowing(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSource(t, filepath.Join(root, "file"), "contents must never be read")
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"to-file": "file", "to-dir": "dir", "dangling": "../missing/x", "absolute": "/etc/passwd", "odd": "./a//b/"} {
+		path := filepath.Join(root, name)
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := Open(path); f != nil || err == nil {
+			t.Fatalf("%s: link was opened", name)
+		} else if skip, ok := Skipped(err); !ok || skip.Reason != LinkReason {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := ReadLink(path)
+		if err != nil || got != target {
+			t.Fatalf("%s: target %q, %v; want %q", name, got, err, target)
+		}
+	}
+	// A link in an ancestor is refused, not traversed.
+	if _, err := ReadLink(filepath.Join(root, "to-dir", "anything")); err == nil {
+		t.Fatal("read a link through a linked ancestor")
+	} else if skip, ok := Skipped(err); !ok || skip.Reason != LinkReason {
+		t.Fatalf("linked ancestor: %v", err)
+	}
+	if _, err := ReadLink(filepath.Join(root, "file")); !errors.Is(err, ErrNotLink) {
+		t.Fatalf("regular file: %v", err)
+	}
+}
+
+func TestReadLinkAfterLinkIsReplacedByFile(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "entry")
+	if err := os.Symlink("target", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("link was opened")
+	}
+	// Discovery saw a link; a regular file now has its name.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writeSource(t, path, "private contents")
+	if target, err := ReadLink(path); !errors.Is(err, ErrNotLink) {
+		t.Fatalf("replaced link read as %q, %v", target, err)
 	}
 }

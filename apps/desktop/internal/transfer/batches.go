@@ -35,15 +35,17 @@ type Batch struct {
 	Skipped      int           `json:"skipped"`
 	Oversized    int           `json:"oversized"` // skipped private files over the size limit
 	SkippedItems []SkippedItem `json:"skippedItems"`
-	Error        string        `json:"error"`
-	Cancelled    int           `json:"cancelled"`
-	Bytes        int64         `json:"bytes"`      // uploaded by completed files
-	StartedAt    int64         `json:"startedAt"`  // Unix milliseconds
-	FinishedAt   int64         `json:"finishedAt"` // Unix milliseconds; 0 while unfinished
-	scanning     bool
-	pending      int
-	cancelled    bool
-	cancel       context.CancelFunc
+	// SkippedReasons summarises every skipped item by reason, most frequent first.
+	SkippedReasons []SkipReason `json:"skippedReasons"`
+	Error          string       `json:"error"`
+	Cancelled      int          `json:"cancelled"`
+	Bytes          int64        `json:"bytes"`      // uploaded by completed files
+	StartedAt      int64        `json:"startedAt"`  // Unix milliseconds
+	FinishedAt     int64        `json:"finishedAt"` // Unix milliseconds; 0 while unfinished
+	scanning       bool
+	pending        int
+	cancelled      bool
+	cancel         context.CancelFunc
 }
 
 // startBatch registers a selection whose context cancels its scan and files.
@@ -56,7 +58,7 @@ func (m *Manager) startBatch(parent context.Context, name string) (int, context.
 	}
 	m.nextBatch++
 	id := m.nextBatch
-	m.batches[id] = &Batch{ID: id, Name: name, Direction: "upload", State: "scanning", SkippedItems: []SkippedItem{}, scanning: true, StartedAt: time.Now().UnixMilli(), cancel: cancel}
+	m.batches[id] = &Batch{ID: id, Name: name, Direction: "upload", State: "scanning", SkippedItems: []SkippedItem{}, SkippedReasons: []SkipReason{}, scanning: true, StartedAt: time.Now().UnixMilli(), cancel: cancel}
 	// Retain recent outcomes and all active selections. There is no file-count
 	// cutoff, and historical skip paths cannot grow without bound.
 	for previous, batch := range m.batches {
@@ -130,10 +132,7 @@ func (m *Manager) skip(id int, skip *source.SkipError) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if b := m.batches[id]; b != nil {
-		b.Skipped++
-		if len(b.SkippedItems) < maxSkippedItems {
-			b.SkippedItems = append(b.SkippedItems, SkippedItem{Path: skip.Path, Reason: skip.Reason})
-		}
+		b.addSkip(skip)
 		settleBatch(b)
 	}
 }
@@ -154,10 +153,7 @@ func (m *Manager) finishFile(batchID int, bytes int64, err error) {
 	}
 	b.pending--
 	if skip, ok := source.Skipped(err); ok {
-		b.Skipped++
-		if len(b.SkippedItems) < maxSkippedItems {
-			b.SkippedItems = append(b.SkippedItems, SkippedItem{Path: skip.Path, Reason: skip.Reason})
-		}
+		b.addSkip(skip)
 	} else if errors.Is(err, context.Canceled) {
 		b.Cancelled++
 	} else if err != nil {
@@ -179,6 +175,14 @@ func (m *Manager) Batches() []Batch {
 		if err != nil {
 			return []Batch{}
 		}
+		for i := range batches {
+			batches[i].SkippedReasons = []SkipReason{}
+			if batches[i].Skipped > 0 {
+				if batches[i].SkippedReasons, err = m.durable.store.skipReasons(m.base(), batches[i].ID); err != nil {
+					return []Batch{}
+				}
+			}
+		}
 		return batches
 	}
 	m.mu.Lock()
@@ -188,6 +192,7 @@ func (m *Manager) Batches() []Batch {
 		if b := m.batches[id]; b != nil {
 			copy := *b
 			copy.SkippedItems = append([]SkippedItem{}, b.SkippedItems...)
+			copy.SkippedReasons = append([]SkipReason{}, b.SkippedReasons...)
 			result = append(result, copy)
 		}
 	}
@@ -196,6 +201,7 @@ func (m *Manager) Batches() []Batch {
 		if id <= m.nextBatch-100 && (b.scanning || b.pending > 0) {
 			copy := *b
 			copy.SkippedItems = append([]SkippedItem{}, b.SkippedItems...)
+			copy.SkippedReasons = append([]SkipReason{}, b.SkippedReasons...)
 			result = append(result, copy)
 		}
 	}

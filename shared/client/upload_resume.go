@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/chironjit/serversend/shared/api"
 	"github.com/chironjit/serversend/shared/protocol"
@@ -33,6 +35,11 @@ type UploadCheckpoint struct {
 	Acknowledged      []api.ChunkRange        `json:"acknowledged,omitempty"`
 	AcknowledgedBytes int64                   `json:"acknowledged_bytes"`
 	Result            *api.FinalizeResult     `json:"result,omitempty"`
+	// ResolveTarget marks a small upload whose target the server chooses when
+	// it publishes the batch entry: Manifest and Intent then hold a proposed
+	// file ID until Result records the actual one. Such an upload is only ever
+	// sent, and replayed after a lost response, as that same batch entry.
+	ResolveTarget bool `json:"resolve_target,omitempty"`
 }
 
 // CancelUpload releases an open upload's reservation. A concurrent finalization
@@ -93,7 +100,14 @@ func (c *Client) UploadResumable(ctx context.Context, path string, parent protoc
 		if checkpoint.Result != nil {
 			return checkpointResult(checkpoint)
 		}
-		if checkpoint.UploadID == "" {
+		if _, resolve := c.smallBatch(ctx, checkpoint); checkpoint.ResolveTarget && !resolve {
+			// The server no longer resolves targets; start a fresh generation.
+			*checkpoint = UploadCheckpoint{}
+			if err = save(checkpoint); err != nil {
+				return api.FinalizeResult{}, err
+			}
+			resumed = false
+		} else if checkpoint.UploadID == "" && !checkpoint.ResolveTarget {
 			if err = c.admitCheckpoint(ctx, checkpoint, save); err != nil {
 				return api.FinalizeResult{}, err
 			}
@@ -141,16 +155,19 @@ func (c *Client) UploadResumable(ctx context.Context, path string, parent protoc
 		return api.FinalizeResult{}, err
 	}
 	if !resumed || prepared.SourceFingerprint != checkpoint.SourceFingerprint {
-		target, err := c.findUploadTarget(ctx, parent, filepath.Base(path))
-		if err != nil {
-			return api.FinalizeResult{}, err
-		}
-		if target != nil {
-			prepared.Manifest.FileID = target.ID
-			prepared.Intent.FileID = target.ID
-			prepared.Intent.ExpectedHead = target.HeadRevision
-			body, _ := json.Marshal(prepared.Manifest)
-			prepared.Intent.ManifestBytes = int64(len(body))
+		// A batched small file leaves its target to the server when it can.
+		if _, prepared.ResolveTarget = c.smallBatch(ctx, &prepared); !prepared.ResolveTarget {
+			target, err := c.findUploadTarget(ctx, parent, filepath.Base(path))
+			if err != nil {
+				return api.FinalizeResult{}, err
+			}
+			if target != nil {
+				prepared.Manifest.FileID = target.ID
+				prepared.Intent.FileID = target.ID
+				prepared.Intent.ExpectedHead = target.HeadRevision
+				body, _ := json.Marshal(prepared.Manifest)
+				prepared.Intent.ManifestBytes = int64(len(body))
+			}
 		}
 	}
 	if resumed && prepared.SourceFingerprint != checkpoint.SourceFingerprint {
@@ -169,9 +186,10 @@ func (c *Client) UploadResumable(ctx context.Context, path string, parent protoc
 	if err = save(checkpoint); err != nil {
 		return api.FinalizeResult{}, err
 	}
-	// Persisted identities let a lost batch response recover through the normal
-	// admission/finalization path without publishing a second version.
-	if !resumed && checkpoint.UploadID == "" && checkpoint.Manifest.TotalBytes <= MaxBatchFileBytes && len(checkpoint.Manifest.Chunks) <= 1 && checkpoint.Manifest.TotalBytes+2*checkpoint.Intent.ManifestBytes+2048 <= limits.MaxRequestBytes && c.SupportsBatch(ctx) {
+	// Persisted identities let a lost batch response recover without publishing
+	// a second version: through the normal admission/finalization path, or by
+	// replaying the same entry when the server resolved its target.
+	if batch, _ := c.smallBatch(ctx, checkpoint); batch && checkpoint.UploadID == "" && (!resumed || checkpoint.ResolveTarget) {
 		return c.uploadSmallCheckpoint(ctx, file, info, checkpoint, save, progress)
 	}
 	if checkpoint.UploadID == "" {
@@ -180,19 +198,13 @@ func (c *Client) UploadResumable(ctx context.Context, path string, parent protoc
 		}
 	}
 
-	bufferSize := int64(1)
-	for _, chunk := range checkpoint.Manifest.Chunks {
-		bufferSize = max(bufferSize, chunk.Bytes)
-	}
-	buffer := make([]byte, bufferSize)
 	if progress != nil {
 		progress(checkpoint.AcknowledgedBytes, checkpoint.Manifest.TotalBytes)
 	}
 	if !resumed {
-		for _, chunk := range checkpoint.Manifest.Chunks {
-			if err = c.sendCheckpointChunk(ctx, file, buffer, checkpoint, chunk.Index, save, progress); err != nil {
-				return api.FinalizeResult{}, err
-			}
+		all := []api.ChunkRange{{End: int64(len(checkpoint.Manifest.Chunks))}}
+		if err = c.sendCheckpointChunks(ctx, file, checkpoint, all, nil, save, progress); err != nil {
+			return api.FinalizeResult{}, err
 		}
 	} else {
 		// The current server returns at most 1000 missing ranges. Requery after
@@ -223,12 +235,8 @@ func (c *Client) UploadResumable(ctx context.Context, path string, parent protoc
 			if len(missing.Missing) == 0 {
 				break
 			}
-			for _, r := range missing.Missing {
-				for index := r.Start; index < r.End; index++ {
-					if err = c.sendCheckpointChunk(ctx, file, buffer, checkpoint, index, save, progress); err != nil {
-						return api.FinalizeResult{}, err
-					}
-				}
+			if err = c.sendCheckpointChunks(ctx, file, checkpoint, missing.Missing, nil, save, progress); err != nil {
+				return api.FinalizeResult{}, err
 			}
 		}
 	}
@@ -304,12 +312,114 @@ func prepareUpload(ctx context.Context, file *os.File, info os.FileInfo, name st
 	return UploadCheckpoint{Manifest: manifest, Intent: api.CreateUploadRequest{ParentID: parent, FileID: manifest.FileID, VersionID: manifest.VersionID, Mode: protocol.Standard, ExpectedHead: "0", ChunkCount: int64(len(manifest.Chunks)), TransmittedBytes: manifest.TotalBytes, ManifestBytes: int64(len(body))}, IdempotencyKey: string(randomID()), SourceFingerprint: protocol.Digest(hex.EncodeToString(fingerprint[:])), SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano()}, nil
 }
 
-func (c *Client) sendCheckpointChunk(ctx context.Context, file *os.File, buffer []byte, checkpoint *UploadCheckpoint, index int64, save func(*UploadCheckpoint) error, progress Progress) error {
-	chunk := checkpoint.Manifest.Chunks[index]
-	var offset int64
-	if len(checkpoint.Manifest.Chunks) > 0 {
-		offset = index * checkpoint.Manifest.Chunks[0].Bytes
+// uploadWindow bounds the chunks of one file in flight. Each holds one chunk
+// buffer and one stream of the shared connection: eight desktop workers use at
+// most 24 of the server's 32 streams, leaving the rest for control requests.
+const uploadWindow = 3
+
+// A file starts with one chunk in flight and adds another each time a chunk
+// is sent, saved and reported this quickly. Slow or throttled links therefore
+// stay sequential: concurrency would only lengthen each of their requests,
+// which servers with a fixed request deadline cut off.
+const fastChunk = 10 * time.Second
+
+// sendCheckpointChunks sends the listed chunks, several at a time. ready, if
+// set, runs before each chunk starts. Acknowledgements, save and progress are
+// serialized; the first failure (including a failed save or a cancelled ctx)
+// stops new chunks, cancels those in flight and is returned once they stop.
+func (c *Client) sendCheckpointChunks(ctx context.Context, file *os.File, checkpoint *UploadCheckpoint, ranges []api.ChunkRange, ready func() error, save func(*UploadCheckpoint) error, progress Progress) error {
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	size := int64(1)
+	for _, chunk := range checkpoint.Manifest.Chunks {
+		size = max(size, chunk.Bytes)
 	}
+	// A buffer is the permit to send one chunk.
+	buffers := make(chan []byte, uploadWindow)
+	buffers <- make([]byte, size)
+	var (
+		workers sync.WaitGroup
+		commit  sync.Mutex // checkpoint, save, progress and window
+		window  = 1
+		failure sync.Mutex
+		first   error
+	)
+	fail := func(err error) {
+		failure.Lock()
+		if first == nil {
+			first = err
+		}
+		failure.Unlock()
+		cancel()
+	}
+	send := func(index int64, buffer []byte) {
+		defer workers.Done()
+		started := time.Now()
+		err := c.putCheckpointChunk(ctx, file, buffer, checkpoint, index)
+		if err != nil {
+			fail(err)
+			return
+		}
+		commit.Lock()
+		// After any failure the checkpoint is left as last saved; the server's
+		// missing query finds this chunk again on resume.
+		if err = ctx.Err(); err == nil {
+			checkpoint.acknowledge(index)
+			err = save(checkpoint)
+		}
+		if err != nil {
+			fail(err)
+			commit.Unlock()
+			return
+		}
+		if progress != nil {
+			progress(checkpoint.AcknowledgedBytes, checkpoint.Manifest.TotalBytes)
+		}
+		grow := window < uploadWindow && time.Since(started) < fastChunk
+		if grow {
+			window++
+		}
+		commit.Unlock()
+		buffers <- buffer
+		if grow {
+			buffers <- make([]byte, size)
+		}
+	}
+dispatch:
+	for _, r := range ranges {
+		for index := r.Start; index < r.End; index++ {
+			var buffer []byte
+			select {
+			case <-ctx.Done():
+				break dispatch
+			case buffer = <-buffers:
+			}
+			if ctx.Err() != nil {
+				break dispatch
+			}
+			if ready != nil {
+				if err := ready(); err != nil {
+					fail(err)
+					break dispatch
+				}
+			}
+			workers.Add(1)
+			go send(index, buffer)
+		}
+	}
+	workers.Wait()
+	if first != nil {
+		return first
+	}
+	return parent.Err()
+}
+
+// putCheckpointChunk verifies one chunk against the manifest and sends it. It
+// reads only the checkpoint's immutable manifest and upload ID.
+func (c *Client) putCheckpointChunk(ctx context.Context, file *os.File, buffer []byte, checkpoint *UploadCheckpoint, index int64) error {
+	chunk := checkpoint.Manifest.Chunks[index]
+	offset := index * checkpoint.Manifest.Chunks[0].Bytes
 	data := buffer[:chunk.Bytes]
 	if _, err := file.ReadAt(data, offset); err != nil {
 		return ErrSourceChanged
@@ -337,17 +447,7 @@ func (c *Client) sendCheckpointChunk(ctx context.Context, file *os.File, buffer 
 	if conflict != nil && ctx.Err() == nil {
 		return conflict
 	}
-	if err != nil {
-		return err
-	}
-	checkpoint.acknowledge(index)
-	if err = save(checkpoint); err != nil {
-		return err
-	}
-	if progress != nil {
-		progress(checkpoint.AcknowledgedBytes, checkpoint.Manifest.TotalBytes)
-	}
-	return nil
+	return err
 }
 
 func (checkpoint *UploadCheckpoint) acknowledge(index int64) {
@@ -507,6 +607,11 @@ func (c *Client) CancelUploadCheckpoint(ctx context.Context, checkpoint *UploadC
 			return nil
 		}
 		return err
+	}
+	if checkpoint.ResolveTarget {
+		// Nothing is reserved on the server for a batch entry. One that was
+		// published before this cancellation stays, as any finished upload.
+		return nil
 	}
 	if checkpoint.UploadID == "" {
 		limits, err := c.transferLimits(ctx)

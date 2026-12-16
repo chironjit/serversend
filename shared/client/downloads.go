@@ -30,7 +30,18 @@ var ErrDestinationExists = errors.New("restore destination already exists")
 // DownloadWithPolicy restores an immutable file using a persisted collision
 // choice: replace, skip or fail. Neither skip nor fail can overwrite a file
 // that appears concurrently with publication.
-func (c *Client) DownloadWithPolicy(ctx context.Context, entry api.CatalogEntry, destination, policy string, progress Progress) (err error) {
+//
+// A stored symbolic link is recreated only directly beside files restored
+// with it; see DownloadWithin.
+func (c *Client) DownloadWithPolicy(ctx context.Context, entry api.CatalogEntry, destination, policy string, progress Progress) error {
+	return c.DownloadWithin(ctx, entry, destination, filepath.Dir(destination), policy, progress)
+}
+
+// DownloadWithin is DownloadWithPolicy for an entry restored as part of the
+// folder linkRoot, an ancestor of destination. A stored symbolic link is
+// recreated only if LinkRefusal accepts its target within that folder;
+// otherwise it is skipped with the reason.
+func (c *Client) DownloadWithin(ctx context.Context, entry api.CatalogEntry, destination, linkRoot, policy string, progress Progress) (err error) {
 	if policy != "replace" && policy != "skip" && policy != "fail" {
 		return errors.New("choose replace, skip or fail for existing files")
 	}
@@ -48,8 +59,11 @@ func (c *Client) DownloadWithPolicy(ctx context.Context, entry api.CatalogEntry,
 	}
 	defer root.Close()
 	name := filepath.Base(destination)
-	if err = checkRestoreDestination(root, name, destination, policy); err != nil {
-		return err
+	// A link entry may replace an earlier restored link; restoreLink checks it.
+	if entry.Kind != api.Link {
+		if err = checkRestoreDestination(root, name, destination, policy); err != nil {
+			return err
+		}
 	}
 
 	var manifest protocol.Manifest
@@ -73,6 +87,16 @@ func (c *Client) DownloadWithPolicy(ctx context.Context, entry api.CatalogEntry,
 			return err
 		}
 		defer clear(privateKey[:])
+	}
+	target := privateMeta.LinkTarget
+	if manifest.Standard != nil {
+		target = manifest.Standard.LinkTarget
+	}
+	if target != "" {
+		return restoreLink(root, name, destination, linkRoot, target, policy)
+	}
+	if entry.Kind == api.Link {
+		return errors.New("the server sent a file where a link was listed; refresh the file list")
 	}
 	// Scope, version and destination bind partial data without putting remote
 	// names or credentials into the checkpoint filename.

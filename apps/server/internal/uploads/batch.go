@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chironjit/serversend/apps/server/internal/database"
@@ -67,14 +68,14 @@ func (s *Service) UploadBatch(ctx context.Context, account protocol.ID, request 
 		manifest, err := api.DecodeManifest(bytes.NewReader(file.Manifest), s.limits, nil)
 		head, headErr := strconv.ParseUint(string(file.ExpectedHead), 10, 63)
 		intent := api.Upload{ID: newID(), CreateUploadRequest: file.CreateUploadRequest, State: protocol.UploadOpen, ExpiresAt: now.Add(Lifetime)}
-		if err != nil || headErr != nil || file.Mode != protocol.Standard || manifest.Standard == nil || api.ValidateFinalize(manifest, intent, scope, s.limits, nil) != nil {
+		if err != nil || headErr != nil || file.Mode != protocol.Standard || manifest.Standard == nil || api.ValidateFinalize(manifest, intent, scope, s.limits, nil) != nil || (file.ResolveTarget && !s.retargetable(file)) {
 			refuse(i, invalid)
 			if _, err := io.CopyN(io.Discard, body, file.TransmittedBytes); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		entry := database.BatchFile{Name: manifest.Standard.Name, Manifest: file.Manifest, Transfer: database.Transfer{
+		entry := database.BatchFile{Name: manifest.Standard.Name, Manifest: file.Manifest, ResolveTarget: file.ResolveTarget, Transfer: database.Transfer{
 			ID: intent.ID, ParentID: file.ParentID, FileID: file.FileID, VersionID: file.VersionID, Mode: file.Mode, IdempotencyKey: file.IdempotencyKey,
 			ExpectedHead: head, ChunkCount: file.ChunkCount, TransmittedBytes: file.TransmittedBytes, ManifestBytes: file.ManifestBytes,
 		}}
@@ -134,6 +135,17 @@ func (s *Service) UploadBatch(ctx context.Context, account protocol.ID, request 
 		results[i].Result = &api.FinalizeResult{UploadID: t.ID, FileID: t.FileID, VersionID: t.VersionID, State: t.State, CatalogRevision: revision(t.CatalogRevision), HeadRevision: revision(t.HeadRevision)}
 	}
 	return results, nil
+}
+
+// retargetable reports whether renaming the file ID in the manifest's bytes
+// changes exactly its file ID, whatever the encoding the client chose.
+func (s *Service) retargetable(file api.BatchUploadFile) bool {
+	probe := protocol.ID(strings.Repeat("0", 32))
+	if file.FileID == probe {
+		probe = protocol.ID(strings.Repeat("1", 32))
+	}
+	manifest, err := api.DecodeManifest(bytes.NewReader(database.RetargetManifest(file.Manifest, file.FileID, probe)), s.limits, nil)
+	return err == nil && manifest.FileID == probe
 }
 
 // emptyDigest is the SHA-256 of no bytes, which empty batch files must match.

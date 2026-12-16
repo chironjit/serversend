@@ -23,10 +23,10 @@ Use two terminals, both at the repository root.
 2. **Port.** Default `58443`.
 3. **Administrator username.** Default `admin`.
 
-It then prints a **temporary password** (valid for one hour; copy it now, it is not shown again) and starts the server. Leave this terminal open. Note the log line:
+It then prints a **temporary password** (valid for one hour; copy it now, it is not shown again) and starts the server. Leave this terminal open. Note the log line naming the private CA certificate and its fingerprint:
 
 ```
-Certificate fingerprint for desktop approval: 0ff6 5f99 3c3a …
+Private IPv4 HTTPS enabled; download the CA certificate from Admin > Settings or …/config/tls/ca.crt, and check its SHA-256 fingerprint 0F:F6:5F:99:…
 ```
 
 ### Terminal 2: the desktop app
@@ -40,8 +40,8 @@ Open `https://SERVER_IP:58443/admin/`, sign in with the bootstrap administrator,
 ### In the app
 
 1. **Connect.** Enter the address the script printed, for example `https://127.0.0.1:58443`.
-2. **Approve the server.** Check that the fingerprint in the app matches the one in terminal 1, then continue. If they differ, do not continue.
-3. **Sign in** with the new user’s username and temporary password.
+2. **Approve the server.** Click **Choose server CA certificate** and select `~/serversend-demo/config/tls/ca.crt` (or the file from **Download CA certificate** in Admin > Settings). Check that the **Imported CA fingerprint** has the same hex digits as the fingerprint in terminal 1 (the log separates them with colons), then continue. If they differ, do not continue.
+3. **Sign in** with the new user’s username and temporary password. Tick **Remember sign-in on this device** to stay signed in between launches; this needs an unlocked OS credential store.
 4. **Choose your password** (at least 12 characters).
 5. **Set up two-factor sign-in.** Scan the QR code with your authenticator app and enter the six-digit code.
 6. **Save the recovery codes.** Each works once in place of an authenticator code.
@@ -59,11 +59,11 @@ sha256sum original-file downloaded-file
 | Goal | Command |
 | --- | --- |
 | Restart the server with the same accounts and files | `make local-test-server-setup` (it reuses the saved address and skips administrator creation) |
-| Reopen the app | `make local-test-desktop`, then connect and sign in with your own password and a current authenticator code |
-| Start over from nothing | `make local-test-reset` (asks you to type `delete`; removes accounts, files, certificates and keys), then run setup again and remove the old entry from your authenticator app |
-| Change the address or port | Delete `settings.env` in the test directory, then run setup again; the app will ask you to approve the new certificate |
+| Reopen the app | `make local-test-desktop`; the saved server opens without Connect or Approve. Sign in with your own password and a current authenticator code, unless sign-in was remembered |
+| Start over from nothing | `make local-test-reset` (asks you to type `delete`; removes accounts, files, certificates and keys), then run setup again, remove the old entry from your authenticator app, and remove the saved server in the app's **Servers** page before connecting again |
+| Change the address or port | Delete `settings.env` in the test directory, then run setup again. The CA is unchanged: connect to the new address and import the same CA certificate |
 
-The app does not stay signed in between launches yet, so every launch repeats Connect, Approve, Sign in and Enter your code.
+The app saves the server's address and trust in `ServerSend/servers.json` under the OS user configuration directory; see [saved connections](desktop-development.md#saved-connections).
 
 ## Where things are
 
@@ -88,8 +88,10 @@ Everything for the test server lives in `~/serversend-demo` (set `SERVER_SEND_LO
 | A correct code is rejected after several wrong ones | Each wrong code adds a growing delay (one second doubling up to five minutes). Wait, then try once with a fresh code. Also check that your phone's clock is accurate. |
 | "Too many authentication attempts" | The server allows a burst of ten sign-in steps, refilling two per second. Wait a few seconds. |
 | "could not reach a ServerSend server" | The server is not running, or the address or port differs from what setup printed. From another device, the server must have been set up with its LAN address, not `127.0.0.1`. |
-| "The server's certificate does not match the one approved" | The server's certificate changed (renewal, new address, or reset). Go back to Connect and approve the new fingerprint after checking it against terminal 1. |
-| Lost the authenticator and all recovery codes | There is no account recovery screen yet. Use `make local-test-reset` and set up again. |
+| "import the server CA certificate supplied by your administrator before signing in" | A private server cannot be approved by its certificate fingerprint alone. Choose the CA certificate as in step 2. |
+| "the server identity does not match the approved trust; repair the connection before signing in" | The server's CA or identity changed, normally after `make local-test-reset`. In **Servers**, use **Repair trust**, then **Forget trust and pair again**, and import the new CA certificate after checking its fingerprint against terminal 1. |
+| Lost the authenticator and all recovery codes | For a user, an administrator uses **Reset TOTP** in Admin > Accounts. For the only administrator, use `make local-test-reset` and set up again. |
+| A transfer failed or keeps retrying and the message shown is not enough | **Settings** > **Show log file** opens the desktop's [diagnostic log](desktop-development.md#diagnostic-log), which records the underlying error of every failed or retried transfer and connection. |
 | Port already in use | Another server is still running. Stop it with Ctrl+C in its terminal, or choose another port (see "Change the address or port"). |
 
 ## Automated checks

@@ -1,6 +1,6 @@
 # Protocol v1 contracts
 
-Chunk 02 defines the wire contract in `shared/api` and transport-independent rules in `shared/protocol`. These packages use the Go standard library. This is a contract implementation: account, pairing, catalog and transfer handlers and persistent workflows are delivered by their later chunks. The running server currently exposes only the process endpoints listed in [server development](server-development.md).
+Chunk 02 defines the wire contract in `shared/api` and transport-independent rules in `shared/protocol`. These packages use the Go standard library. The handlers and persistent workflows that implement it are in `apps/server`; see [server development](server-development.md).
 
 Read [identity and sessions](protocol-identity.md) and [transfers and catalogs](protocol-transfers.md) alongside this document. [Requirement verification](requirements-verification.md) maps every section of the implementation plan to existing checks and future acceptance work. Exact round-trip examples are committed in [shared/api/testdata](../shared/api/testdata); `test-only` is exclusively a fixture format and must never be advertised by a deployment.
 

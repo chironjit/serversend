@@ -93,8 +93,9 @@ Admin web interface:      https://$LOCAL_ADDRESS:$LOCAL_PORT/admin/
 Sign in there as admin and create a user account for desktop transfers.
 In another terminal run:   make local-test-desktop
 In the app enter:          https://$LOCAL_ADDRESS:$LOCAL_PORT
-Then compare the fingerprint the app shows with the
-"Certificate fingerprint for desktop approval" line printed below.
+Then choose the CA certificate $root/config/tls/ca.crt
+in the app and compare the imported CA fingerprint with the
+"check its SHA-256 fingerprint" line printed below.
 
 Press Ctrl+C to stop the server. Run this command again to restart it with
 the same accounts and files.

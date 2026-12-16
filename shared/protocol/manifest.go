@@ -37,6 +37,21 @@ func (c Chunk) Validate() error {
 
 type StandardMetadata struct {
 	Name string `json:"name"`
+	// LinkTarget marks a stored symbolic link: an empty file whose target is
+	// kept as text. It is never opened, resolved or created on the server.
+	LinkTarget string `json:"link_target,omitempty"`
+}
+
+// MaxLinkTargetBytes is the longest symbolic link target that is stored.
+const MaxLinkTargetBytes = 4095
+
+// ValidateLinkTarget accepts any bounded text. Whether a link may be
+// recreated is decided where it is restored, never here.
+func ValidateLinkTarget(target string) error {
+	if target == "" || len(target) > MaxLinkTargetBytes || !utf8.ValidString(target) || strings.ContainsRune(target, 0) {
+		return errors.New("invalid symbolic link target")
+	}
+	return nil
 }
 
 // ValidateName checks a single logical name. Download publication additionally
@@ -115,6 +130,14 @@ func (m Manifest) Validate(limits TransferLimits, privateFormats []string) error
 		}
 		if err := ValidateName(m.Standard.Name); err != nil {
 			return err
+		}
+		if m.Standard.LinkTarget != "" {
+			if err := ValidateLinkTarget(m.Standard.LinkTarget); err != nil {
+				return err
+			}
+			if len(m.Chunks) != 0 {
+				return errors.New("a symbolic link has no contents")
+			}
 		}
 	} else {
 		if m.Private == nil || m.Standard != nil {

@@ -321,6 +321,20 @@ func (r *Repository) UploadTarget(ctx context.Context, account, parent protocol.
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	e.HeadRevision = protocol.Revision(strconv.FormatUint(rev, 10))
+	// Report a stored symbolic link, so an unchanged link is not stored again.
+	// Only an empty version can be one; larger manifests are not read.
+	var raw []byte
+	err = r.db.QueryRowContext(ctx, `SELECT manifest FROM versions WHERE account_id=? AND file_id=? AND id=? AND total_bytes=0`, account, e.ID, e.HeadVersionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &e, nil
+	}
+	var m protocol.Manifest
+	if err == nil && json.Unmarshal(raw, &m) == nil && m.Standard != nil && m.Standard.LinkTarget != "" {
+		e.Kind, e.Standard.LinkTarget = api.Link, m.Standard.LinkTarget
+	}
 	return &e, err
 }

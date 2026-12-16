@@ -13,7 +13,7 @@ func (c *Client) findUploadTarget(ctx context.Context, parent protocol.ID, name 
 		Entry *api.CatalogEntry `json:"entry"`
 	}
 	err := retryTransfer(ctx, func() error {
-		return c.exchange(ctx, call{method: "GET", path: "/catalog/target?parent_id=" + url.QueryEscape(string(parent)) + "&name=" + url.QueryEscape(name), token: c.token()}, nil, &result)
+		return c.exchange(ctx, call{method: "GET", path: "/catalog/target?parent_id=" + url.QueryEscape(string(parent)) + "&name=" + url.QueryEscape(name) + linksQuery, token: c.token()}, nil, &result)
 	})
 	if err == nil && result.Entry != nil {
 		err = result.Entry.Validate(vault.Formats)
@@ -34,7 +34,7 @@ func (c *Client) History(ctx context.Context, file protocol.ID, cursor api.Curso
 	return
 }
 func (c *Client) TrashPage(ctx context.Context, cursor api.Cursor) (p api.CatalogPage, err error) {
-	err = c.exchange(ctx, call{method: "GET", path: "/trash?limit=100&cursor=" + url.QueryEscape(string(cursor)), token: c.token()}, nil, &p)
+	err = c.exchange(ctx, call{method: "GET", path: "/trash?limit=100&cursor=" + url.QueryEscape(string(cursor)) + linksQuery, token: c.token()}, nil, &p)
 	if err == nil {
 		err = p.Validate(vault.Formats)
 	}

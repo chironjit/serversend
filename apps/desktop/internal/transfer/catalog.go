@@ -31,20 +31,23 @@ func (m *Manager) FilesPage(ctx context.Context, parent, cursor string) (FilePag
 	catalog := make(map[string]api.CatalogEntry, len(page.Entries))
 	for _, entry := range page.Entries {
 		if entry.Mode == protocol.Private {
-			name, e := c.PrivateName(ctx, entry)
+			name, target, e := c.PrivateNameAndLink(ctx, entry)
 			if errors.Is(e, vault.ErrLocked) {
 				continue
 			}
 			if e != nil {
 				return FilePage{}, e
 			}
-			entry.Standard = &protocol.StandardMetadata{Name: name}
+			entry.Standard = &protocol.StandardMetadata{Name: name, LinkTarget: target}
+			if target != "" {
+				entry.Kind = api.Link
+			}
 		}
 		if entry.Standard == nil || entry.Trashed {
 			continue
 		}
 		catalog[string(entry.ID)] = entry
-		files = append(files, File{ID: string(entry.ID), Name: entry.Standard.Name, Directory: entry.Kind == api.Directory})
+		files = append(files, File{ID: string(entry.ID), Name: entry.Standard.Name, Directory: entry.Kind == api.Directory, LinkTarget: entry.Standard.LinkTarget})
 	}
 	m.mu.Lock()
 	if _, err := c.VaultKey(); err != nil {

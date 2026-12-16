@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"github.com/chironjit/serversend/shared/api"
+	"github.com/chironjit/serversend/shared/protocol"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -28,5 +31,30 @@ func TestRetentionAndTrashAuthorization(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
+	}
+}
+
+// A client from before link support rejects unknown entry kinds, so without
+// links=1 a stored symbolic link is described as the empty file that holds it.
+func TestLinkEntriesAreOnlyReportedToClientsThatAsk(t *testing.T) {
+	page := func() api.CatalogPage {
+		return api.CatalogPage{Entries: []api.CatalogEntry{
+			{ID: "11111111111111111111111111111111", Kind: api.Link, Mode: protocol.Standard, HeadVersionID: "22222222222222222222222222222222", HeadRevision: "1", Standard: &protocol.StandardMetadata{Name: "link", LinkTarget: "../target"}},
+			{ID: "33333333333333333333333333333333", Kind: api.Directory, Mode: protocol.Standard, HeadRevision: "1", Standard: &protocol.StandardMetadata{Name: "folder"}},
+		}}
+	}
+	older := page()
+	pageWithoutLinks(httptest.NewRequest("GET", "/api/v1/catalog?limit=100", nil), &older)
+	if link := older.Entries[0]; link.Kind != api.File || link.Standard.LinkTarget != "" || link.Validate(nil) != nil || older.Entries[1].Kind != api.Directory {
+		t.Fatalf("older client view: %+v %+v", link, link.Standard)
+	}
+	body, _ := json.Marshal(older)
+	if bytes.Contains(body, []byte("link_target")) || bytes.Contains(body, []byte(`"kind":"link"`)) {
+		t.Fatalf("older client view mentions links: %s", body)
+	}
+	current := page()
+	pageWithoutLinks(httptest.NewRequest("GET", "/api/v1/catalog?limit=100&links=1", nil), &current)
+	if link := current.Entries[0]; link.Kind != api.Link || link.Standard.LinkTarget != "../target" || link.Validate(nil) != nil {
+		t.Fatalf("current client view: %+v", link)
 	}
 }

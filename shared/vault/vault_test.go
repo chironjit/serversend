@@ -143,3 +143,27 @@ func FuzzObjectOpen(f *testing.F) {
 		_, _ = Open(Key{}, data, []byte("bound"))
 	})
 }
+
+func TestPrivateLinkKeepsTargetInEncryptedMetadata(t *testing.T) {
+	master, fk := RandomKey(), RandomKey()
+	m := protocol.Manifest{SchemaVersion: 1, Scope: testScope, FileID: RandomID(), VersionID: RandomID(), Mode: protocol.Private, Chunks: []protocol.Chunk{}}
+	var err error
+	if m.Private, err = LinkEnvelope(master, fk, m, "secret-link", "../secret-target-canary"); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(m.Private.Payload, []byte("canary")) || bytes.Contains(m.Private.Payload, []byte("secret-link")) {
+		t.Fatal("link name or target is readable in the envelope")
+	}
+	meta, _, err := ReadMetadata(master, m)
+	if err != nil || meta.Name != "secret-link" || meta.LinkTarget != "../secret-target-canary" || meta.Bytes != 0 {
+		t.Fatalf("%+v %v", meta, err)
+	}
+	if _, err := LinkEnvelope(master, fk, m, "secret-link", "bad\x00target"); err == nil {
+		t.Fatal("NUL in a link target accepted")
+	}
+	// A file's metadata has no link target, so existing envelopes are unchanged.
+	m.Private, _ = FileEnvelope(master, fk, m, "file", 0, emptySHA256)
+	if meta, _, err = ReadMetadata(master, m); err != nil || meta.LinkTarget != "" {
+		t.Fatalf("%+v %v", meta, err)
+	}
+}

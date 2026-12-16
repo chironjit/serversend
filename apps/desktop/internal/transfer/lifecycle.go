@@ -26,6 +26,7 @@ func (m *Manager) SetPaused(paused bool) error {
 	q.mu.Lock()
 	q.paused = paused
 	q.mu.Unlock()
+	m.record("info", "all transfers pause changed", "paused", paused)
 	if paused {
 		return q.suspend()
 	}
@@ -41,6 +42,7 @@ func (m *Manager) Wake() error {
 	if q == nil {
 		return nil
 	}
+	m.record("info", "device woke; interrupting transfers to reconnect")
 	err := q.suspend()
 	for _, c := range m.connectedClients() {
 		c.CloseIdleConnections()

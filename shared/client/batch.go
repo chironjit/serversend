@@ -18,11 +18,13 @@ import (
 )
 
 // Small files are batched: per-file requests and server flushes, not bytes,
-// dominate their cost. Batches stay well inside the request limit.
+// dominate their cost. MaxBatchBodyBytes and MaxBatchFileCount bound one
+// UploadBatch call and suit every server; the durable queue instead fills
+// requests up to the limits the server advertises.
 const (
 	MaxBatchFileBytes = 1 << 20
 	MaxBatchBodyBytes = 4 << 20
-	MaxBatchFileCount = api.MaxBatchFiles
+	MaxBatchFileCount = 256
 )
 
 type BatchFile struct {
@@ -45,6 +47,28 @@ func (c *Client) SupportsBatch(ctx context.Context) bool {
 	return c.batchUploads
 }
 
+// smallBatch reports whether cp can be sent as a batch entry, and whether
+// the server would then resolve its target.
+func (c *Client) smallBatch(ctx context.Context, cp *UploadCheckpoint) (batch, resolve bool) {
+	if !c.SupportsBatch(ctx) {
+		return false, false
+	}
+	limits, targets := c.batchLimits()
+	batch = cp.Manifest.TotalBytes <= MaxBatchFileBytes && len(cp.Manifest.Chunks) <= 1 && cp.Manifest.TotalBytes+2*cp.Intent.ManifestBytes+2048 <= limits.MaxBytes
+	return batch, batch && targets
+}
+
+// batchLimits returns the server's batch limits, and whether it resolves the
+// target of a batched file itself, sparing a lookup per file.
+func (c *Client) batchLimits() (api.BatchLimits, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.batch.MaxFiles == 0 {
+		return api.Capabilities{Limits: c.limits}.BatchLimits(), c.batchTargets
+	}
+	return c.batch, c.batchTargets
+}
+
 // UploadBatch publishes small files with one request. Each source is read
 // once into memory, then checked unchanged, like Upload. Outcomes follow the
 // order of files; failures of one file do not affect the others. The error is
@@ -61,6 +85,7 @@ func (c *Client) UploadBatch(ctx context.Context, files []BatchFile) ([]BatchOut
 	if err != nil {
 		return nil, err
 	}
+	_, resolve := c.batchLimits()
 	scope := protocol.Scope{ServerID: account.ServerID, AccountID: account.AccountID}
 	outcomes := make([]BatchOutcome, len(files))
 	request := api.BatchUploadRequest{}
@@ -72,20 +97,22 @@ func (c *Client) UploadBatch(ctx context.Context, files []BatchFile) ([]BatchOut
 			outcomes[i].Err = err
 			continue
 		}
-		var manifest protocol.Manifest
-		if err = json.Unmarshal(entry.Manifest, &manifest); err != nil {
-			return nil, err
-		}
-		target, err := c.findUploadTarget(ctx, file.Parent, manifest.Standard.Name)
-		if err != nil {
-			return nil, err
-		}
-		if target != nil {
-			manifest.FileID = target.ID
-			entry.FileID = target.ID
-			entry.ExpectedHead = target.HeadRevision
-			entry.Manifest, _ = json.Marshal(manifest)
-			entry.ManifestBytes = int64(len(entry.Manifest))
+		if entry.ResolveTarget = resolve; !resolve {
+			var manifest protocol.Manifest
+			if err = json.Unmarshal(entry.Manifest, &manifest); err != nil {
+				return nil, err
+			}
+			target, err := c.findUploadTarget(ctx, file.Parent, manifest.Standard.Name)
+			if err != nil {
+				return nil, err
+			}
+			if target != nil {
+				manifest.FileID = target.ID
+				entry.FileID = target.ID
+				entry.ExpectedHead = target.HeadRevision
+				entry.Manifest, _ = json.Marshal(manifest)
+				entry.ManifestBytes = int64(len(entry.Manifest))
+			}
 		}
 		request.Files = append(request.Files, entry)
 		body = append(body, data...)
@@ -125,7 +152,7 @@ func (c *Client) UploadBatch(ctx context.Context, files []BatchFile) ([]BatchOut
 		switch {
 		case result.Error != nil:
 			outcomes[i].Err = *result.Error
-		case result.Result.FileID != entry.FileID || result.Result.VersionID != entry.VersionID:
+		case (result.Result.FileID != entry.FileID && !entry.ResolveTarget) || result.Result.VersionID != entry.VersionID:
 			return nil, errors.New("the server sent an invalid batch result")
 		case result.Result.State != protocol.UploadCommitted:
 			outcomes[i] = BatchOutcome{Result: *result.Result, Err: api.Error{Code: api.Conflict, Message: "The file changed on the server during upload; the upload was kept as a separate version"}}

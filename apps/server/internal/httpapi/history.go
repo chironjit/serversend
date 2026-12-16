@@ -22,9 +22,30 @@ func (t *transferRoutes) history(w http.ResponseWriter, r *http.Request, a proto
 	}
 	return e
 }
+
+// withoutLinks describes stored symbolic links as the empty files that hold
+// them, for clients that did not ask for link entries with links=1. Clients
+// from before link support reject a listing with an unknown entry kind.
+func withoutLinks(r *http.Request, entries ...*api.CatalogEntry) {
+	if r.URL.Query().Get("links") == "1" {
+		return
+	}
+	for _, e := range entries {
+		if e != nil && e.Kind == api.Link {
+			e.Kind = api.File
+			e.Standard.LinkTarget = ""
+		}
+	}
+}
+func pageWithoutLinks(r *http.Request, p *api.CatalogPage) {
+	for i := range p.Entries {
+		withoutLinks(r, &p.Entries[i])
+	}
+}
 func (t *transferRoutes) trash(w http.ResponseWriter, r *http.Request, a protocol.ID) error {
 	p, e := t.service.TrashPage(r.Context(), a, historyPage(r))
 	if e == nil {
+		pageWithoutLinks(r, &p)
 		writeJSON(w, r, 200, p)
 	}
 	return e
@@ -63,6 +84,7 @@ func (t *transferRoutes) selectVersion(w http.ResponseWriter, r *http.Request, a
 func (t *transferRoutes) uploadTarget(w http.ResponseWriter, r *http.Request, a protocol.ID) error {
 	e, err := t.service.UploadTarget(r.Context(), a, protocol.ID(r.URL.Query().Get("parent_id")), r.URL.Query().Get("name"))
 	if err == nil {
+		withoutLinks(r, e)
 		writeJSON(w, r, 200, struct {
 			Entry *api.CatalogEntry `json:"entry"`
 		}{e})

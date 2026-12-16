@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -223,5 +224,102 @@ func TestBusyChunkIsRetryable(t *testing.T) {
 	writer.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A resolved entry creates the file under its proposed ID, or becomes the
+// next version of the visible file with that name. A replay returns the
+// recorded result, and one request never names the same file twice.
+func TestBatchResolvesTarget(t *testing.T) {
+	s, db, data := fixture(t, StoragePolicy{})
+	ctx := context.Background()
+	send := func(contents []byte, files ...api.BatchUploadFile) []api.BatchUploadResult {
+		t.Helper()
+		for i := range files {
+			files[i].ResolveTarget = true
+		}
+		results, err := s.UploadBatch(ctx, owner, api.BatchUploadRequest{Files: files}, bytes.NewReader(contents))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	created := batchFile(t, "a", []byte("one"))
+	first := send([]byte("one"), created)[0].Result
+	if first == nil || first.State != protocol.UploadCommitted || first.FileID != created.FileID {
+		t.Fatalf("created: %+v", first)
+	}
+	replacement := batchFile(t, "a", []byte("two"))
+	second := send([]byte("two"), replacement)[0].Result
+	if second == nil || second.State != protocol.UploadCommitted || second.FileID != created.FileID || second.VersionID != replacement.VersionID {
+		t.Fatalf("replacement: %+v", second)
+	}
+	// The response was lost: the same entry, still naming its proposed ID.
+	if again := send([]byte("two"), replacement)[0].Result; again == nil || *again != *second {
+		t.Fatalf("replay: %+v != %+v", again, second)
+	}
+	changed := batchFile(t, "a", []byte("two"))
+	changed.IdempotencyKey = replacement.IdempotencyKey
+	if result := send([]byte("two"), changed)[0]; result.Error == nil || result.Error.Code != api.Conflict {
+		t.Fatalf("reused key: %+v", result)
+	}
+	var files, versions int
+	var stored []byte
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM files),(SELECT count(*) FROM versions WHERE file_id=?1),(SELECT manifest FROM versions WHERE file_id=?1 AND id=?2)`, created.FileID, replacement.VersionID).Scan(&files, &versions, &stored); err != nil || files != 1 || versions != 2 {
+		t.Fatalf("files=%d versions=%d %v", files, versions, err)
+	}
+	var manifest protocol.Manifest
+	if err := json.Unmarshal(stored, &manifest); err != nil || manifest.FileID != created.FileID || len(stored) != len(replacement.Manifest) {
+		t.Fatalf("stored manifest names %s: %v", manifest.FileID, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(data, "test", "a")); err != nil || string(got) != "two" {
+		t.Fatalf("visible file: %q %v", got, err)
+	}
+
+	// Two entries for one name: the second is refused, not silently stacked.
+	twice := send([]byte("xy"), batchFile(t, "b", []byte("x")), batchFile(t, "b", []byte("y")))
+	if twice[0].Result == nil || twice[1].Error == nil || twice[1].Error.Code != api.Conflict {
+		t.Fatalf("same name twice: %+v", twice)
+	}
+	// A manifest whose file ID cannot be renamed unambiguously is refused.
+	odd := batchFile(t, "c", nil)
+	odd.Manifest = bytes.Replace(odd.Manifest, []byte(`{`), []byte(`{"`+string(odd.FileID)+`":1,`), 1)
+	odd.ManifestBytes = int64(len(odd.Manifest))
+	if result := send(nil, odd)[0]; result.Error == nil || result.Error.Code != api.InvalidRequest {
+		t.Fatalf("ambiguous manifest: %+v", result)
+	}
+}
+
+// One request carries the advertised number of files.
+func TestBatchCarriesAdvertisedFileCount(t *testing.T) {
+	s, db, _ := fixture(t, StoragePolicy{})
+	request := api.BatchUploadRequest{}
+	var body []byte
+	for i := range api.MaxBatchFiles {
+		file := batchFile(t, "f"+strconv.Itoa(i), []byte{byte(i)})
+		file.ResolveTarget = true
+		request.Files, body = append(request.Files, file), append(body, byte(i))
+	}
+	limits := api.BatchLimits{MaxFiles: api.MaxBatchFiles, MaxBytes: api.MaxBatchBytes, MaxHeaderBytes: api.MaxBatchHeaderBytes}
+	header, _ := json.Marshal(request)
+	if _, err := api.DecodeBatchUpload(bytes.NewReader(header), s.Limits(), limits); err != nil {
+		t.Fatalf("%d-byte header for %d files: %v", len(header), len(request.Files), err)
+	}
+	results, err := s.UploadBatch(context.Background(), owner, request, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, result := range results {
+		if result.Result == nil {
+			t.Fatalf("file %d: %+v", i, result.Error)
+		}
+	}
+	response, _ := json.Marshal(api.BatchUploadResponse{Results: results})
+	if _, err := api.DecodeBatchUploadResponse(bytes.NewReader(response)); err != nil {
+		t.Fatalf("%d-byte response: %v", len(response), err)
+	}
+	var files int
+	if err := db.QueryRow(`SELECT count(*) FROM files`).Scan(&files); err != nil || files != api.MaxBatchFiles {
+		t.Fatalf("files=%d %v", files, err)
 	}
 }

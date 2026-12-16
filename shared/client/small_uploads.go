@@ -17,11 +17,51 @@ import (
 
 // Coalesce concurrently prepared uploads, keeping the durable queue's worker
 // and memory limits. No temporary archive or additional source read is needed.
+// A group is sent when full, when no upload has joined it for smallIdle, or
+// smallWait after its first one: a lone file is not held up, and a steady
+// stream of files fills requests instead of sending one every few files.
 type smallUploadQueue struct {
 	mu      sync.Mutex
 	pending []*smallUpload
-	bytes   int64
+	bytes   int64 // of the request body so far
+	header  int64 // of its JSON header
+	targets map[string]bool
+	started time.Time // first upload of the group
+	joined  time.Time // latest one
 }
+
+const (
+	smallIdle = 2 * time.Millisecond
+	smallWait = 100 * time.Millisecond
+)
+
+// flushSmallLater sends the group that first began, unless it was sent full.
+func (c *Client) flushSmallLater(first *smallUpload) {
+	time.AfterFunc(smallIdle, func() {
+		q := &c.smallUploads
+		q.mu.Lock()
+		var pending []*smallUpload
+		if len(q.pending) > 0 && q.pending[0] == first {
+			if time.Since(q.joined) < smallIdle && time.Since(q.started) < smallWait {
+				c.flushSmallLater(first)
+			} else {
+				pending = q.take()
+			}
+		}
+		q.mu.Unlock()
+		if len(pending) > 0 {
+			c.sendSmallUploads(pending)
+		}
+	})
+}
+
+// take empties the queue for sending. The caller holds mu.
+func (q *smallUploadQueue) take() []*smallUpload {
+	pending := q.pending
+	q.pending, q.bytes, q.header, q.targets = nil, 0, 0, nil
+	return pending
+}
+
 type smallUpload struct {
 	ctx   context.Context
 	entry api.BatchUploadFile
@@ -58,50 +98,37 @@ func (c *Client) uploadSmallCheckpoint(ctx context.Context, file *os.File, info 
 	if err != nil {
 		return api.FinalizeResult{}, err
 	}
-	item := &smallUpload{ctx: ctx, entry: api.BatchUploadFile{IdempotencyKey: cp.IdempotencyKey, Manifest: manifest, CreateUploadRequest: cp.Intent}, data: data, done: make(chan smallUploadResult, 1)}
+	item := &smallUpload{ctx: ctx, entry: api.BatchUploadFile{IdempotencyKey: cp.IdempotencyKey, Manifest: manifest, CreateUploadRequest: cp.Intent, ResolveTarget: cp.ResolveTarget}, data: data, done: make(chan smallUploadResult, 1)}
 	encoded, err := json.Marshal(item.entry)
 	if err != nil {
 		return api.FinalizeResult{}, err
 	}
-	itemBytes := int64(len(encoded) + len(data) + 1)
-	c.mu.Lock()
-	budget := min(int64(MaxBatchBodyBytes), c.limits.MaxRequestBytes) - int64(len(`{"files":[]}`))
-	c.mu.Unlock()
+	headerBytes := int64(len(encoded) + 1)
+	itemBytes := headerBytes + int64(len(data))
+	limits, _ := c.batchLimits()
+	const framing = int64(len(`{"files":[]}`))
 	q := &c.smallUploads
 	q.mu.Lock()
-	// The wire format requires distinct file IDs. Concurrent replacements of
-	// the same target go in separate requests and retain conflict detection.
-	duplicate := false
-	for _, queued := range q.pending {
-		if queued.entry.FileID == item.entry.FileID {
-			duplicate = true
-			break
-		}
-	}
+	// One request names each file once. Uploads to the same file ID, or to the
+	// same name in a folder, go in separate requests: the second then meets
+	// the first's result, as a conflict or as the next version.
+	id, name := "id/"+string(item.entry.FileID), "name/"+string(item.entry.ParentID)+"/"+cp.Manifest.Standard.Name
+	duplicate := q.targets[id] || q.targets[name]
 	// Flush early when full; the timer for the old group becomes a no-op.
-	if len(q.pending) > 0 && (len(q.pending) == MaxBatchFileCount || q.bytes+itemBytes > budget || duplicate) {
-		pending := q.pending
-		q.pending = nil
-		q.bytes = 0
-		go c.sendSmallUploads(pending)
+	if len(q.pending) > 0 && (len(q.pending) >= limits.MaxFiles || q.bytes+itemBytes > limits.MaxBytes-framing || q.header+headerBytes > limits.MaxHeaderBytes-framing || duplicate) {
+		go c.sendSmallUploads(q.take())
 	}
+	if q.targets == nil {
+		q.targets = map[string]bool{}
+	}
+	q.targets[id], q.targets[name] = true, true
 	q.pending = append(q.pending, item)
 	q.bytes += itemBytes
+	q.header += headerBytes
+	q.joined = time.Now()
 	if len(q.pending) == 1 {
-		first := item
-		time.AfterFunc(2*time.Millisecond, func() {
-			q.mu.Lock()
-			var pending []*smallUpload
-			if len(q.pending) > 0 && q.pending[0] == first {
-				pending = q.pending
-				q.pending = nil
-				q.bytes = 0
-			}
-			q.mu.Unlock()
-			if len(pending) > 0 {
-				c.sendSmallUploads(pending)
-			}
-		})
+		q.started = q.joined
+		c.flushSmallLater(item)
 	}
 	q.mu.Unlock()
 	// Once shared, wait for the actual outcome even after cancellation. This
@@ -110,6 +137,8 @@ func (c *Client) uploadSmallCheckpoint(ctx context.Context, file *os.File, info 
 	if outcome.err != nil {
 		return api.FinalizeResult{}, outcome.err
 	}
+	// The server chose the file; the manifest it stored names that file.
+	cp.Manifest.FileID, cp.Intent.FileID = outcome.result.FileID, outcome.result.FileID
 	cp.UploadID = outcome.result.UploadID
 	cp.Result = &outcome.result
 	cp.Acknowledged = nil
@@ -154,7 +183,8 @@ func (c *Client) sendSmallUploads(pending []*smallUpload) {
 		}
 		// A single paused file must not cancel its neighbours. Bound shared work
 		// independently; per-file pause/cancel still wins in the durable store.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(live[0].ctx), 30*time.Second)
+		// The bound grows with the body, as the server's deadline does.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(live[0].ctx), api.BatchTimeout(int64(len(body))))
 		defer cancel()
 		err = retryTransfer(ctx, func() error {
 			response, e := c.do(ctx, call{method: "POST", path: api.BatchUploadPath, token: c.token(), body: body, header: http.Header{http.CanonicalHeaderKey(api.BatchHeaderBytesHeader): {strconv.Itoa(len(header))}, "Content-Type": {"application/octet-stream"}}})
@@ -171,7 +201,7 @@ func (c *Client) sendSmallUploads(pending []*smallUpload) {
 		// Validate the entire response before exposing any of it to callers.
 		if err == nil {
 			for i, r := range result.Results {
-				if r.Result != nil && (r.Result.FileID != live[i].entry.FileID || r.Result.VersionID != live[i].entry.VersionID) {
+				if r.Result != nil && ((r.Result.FileID != live[i].entry.FileID && !live[i].entry.ResolveTarget) || r.Result.VersionID != live[i].entry.VersionID) {
 					err = errors.New("the server sent an invalid batch result")
 					break
 				}

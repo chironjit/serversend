@@ -9,6 +9,7 @@ export type {
     FilePage,
     Item,
     Profile,
+    SkipReason,
     SkippedItem,
     Step
 } from "./models.js";

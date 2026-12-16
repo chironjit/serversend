@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -46,15 +47,16 @@ type durableQueue struct {
 	rateMu       sync.Mutex
 	nextByte     time.Time
 	rateChanged  chan struct{}
+	logMu        sync.Mutex
+	vaultWaits   map[int]bool // tasks whose vault wait is already logged
 }
 
 func (m *Manager) enableDurable(dir string) error {
 	if dir == "" {
-		config, err := os.UserConfigDir()
-		if err != nil {
+		var err error
+		if dir, err = DataDir(); err != nil {
 			return err
 		}
-		dir = filepath.Join(config, "ServerSend")
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -91,6 +93,8 @@ func (m *Manager) enableDurable(dir string) error {
 		q.wg.Add(1)
 		go q.work()
 	}
+	q.wg.Add(1)
+	go q.maintain()
 	go func() {
 		<-m.base().Done()
 		q.wg.Wait()
@@ -175,6 +179,7 @@ func (q *durableQueue) work() {
 				break
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
+				q.logStorage(q.storageError, err)
 				q.storageError = err.Error()
 			}
 		}
@@ -217,6 +222,7 @@ func (q *durableQueue) work() {
 }
 func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask) {
 	defer clear(t.secret[:])
+	ctx = q.taskLog(ctx, t)
 	if t.State == "cancel_pending" {
 		var err error
 		if t.Payload.Upload != nil {
@@ -270,6 +276,7 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 		if t.Payload.Private && !privateSafe(state, msg) {
 			msg = privateAttention
 		}
+		q.logOutcome(t, state, msg, err, retry)
 		q.persist(func() error {
 			if e := q.store.save(q.manager.base(), t); e != nil {
 				return e
@@ -342,6 +349,11 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 			// progress callback; paused work still records a received acknowledgement.
 			return q.store.save(q.manager.base(), t)
 		}, progress)
+		// A symbolic link is stored as a link where the server and this
+		// device support that; otherwise it stays skipped.
+		if skip, ok := source.Skipped(err); ok && skip.Reason == source.LinkReason && t.Payload.Upload.Manifest.FileID == "" && c.SupportsLinks(requestCtx) {
+			err = c.UploadLink(requestCtx, t.Payload.Path, t.Payload.Parent, t.Payload.Private)
+		}
 	case "scan_upload":
 		err = q.scanUpload(requestCtx, c, &t)
 	case "download":
@@ -356,7 +368,7 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 			t.Done = t.Total
 			break
 		}
-		err = c.DownloadWithPolicy(requestCtx, t.Payload.Entry, t.Payload.Path, t.Payload.Policy, progress)
+		err = c.DownloadWithin(requestCtx, t.Payload.Entry, t.Payload.Path, linkRoot(t.Payload), t.Payload.Policy, progress)
 		if errors.Is(err, client.ErrContentMismatch) {
 			warning, err = err.Error(), nil
 		}
@@ -380,6 +392,7 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 		var unknown x509.UnknownAuthorityError
 		var invalid x509.CertificateInvalidError
 		var hostname x509.HostnameError
+		var local *fs.PathError
 		switch {
 		case errors.Is(err, errContinue):
 			state = "queued"
@@ -435,6 +448,8 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 			if state != "failed" && state != "queued" {
 				retry = time.Now().Add(time.Duration(max(int64(30), min(typed.RetryAfterSeconds, int64(3600)))) * time.Second).UnixMilli()
 			}
+		case errors.As(err, &local):
+			state = "failed" // a missing or unreadable local file is not a network wait
 		case errors.As(err, &transport) || errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 			state = "waiting_network"
 			retry = time.Now().Add(time.Duration(min(300, 5<<min(t.Attempts, 6))) * time.Second).UnixMilli()
@@ -451,6 +466,7 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 	if t.Payload.Private && !privateSafe(state, msg) {
 		msg = privateAttention // as stored, so live and reloaded views agree
 	}
+	q.logOutcome(t, state, msg, err, retry)
 	if !q.persist(func() error {
 		if e := q.store.save(q.manager.base(), t); e != nil {
 			return e
@@ -588,6 +604,7 @@ func (q *durableQueue) scanUpload(ctx context.Context, c *client.Client, t *dura
 	if err != nil {
 		return err
 	}
+	links := c.SupportsLinks(ctx)
 	for {
 		entries, readErr := f.ReadDir(128)
 		children := make([]durableTask, 0, len(entries))
@@ -599,9 +616,12 @@ func (q *durableQueue) scanUpload(ctx context.Context, c *client.Client, t *dura
 			child := durableTask{Name: entry.Name(), Kind: "upload", Payload: durablePayload{Private: t.Payload.Private, SealedScope: t.Payload.SealedScope, Path: path, Parent: folder.ID}}
 			opened, err := source.Open(path)
 			if err != nil {
-				if isSkipped(err) {
-					child.State = "skipped"
-					child.Error = err.Error()
+				if skip, ok := source.Skipped(err); ok {
+					// A link stays queued where it can be stored as a link.
+					if skip.Reason != source.LinkReason || !links {
+						child.State = "skipped"
+						child.Error = skip.Reason // its path is kept in the payload
+					}
 				} else {
 					child.State = "failed"
 					child.Error = err.Error()
@@ -620,6 +640,7 @@ func (q *durableQueue) scanUpload(ctx context.Context, c *client.Client, t *dura
 			}
 			children = append(children, child)
 		}
+		q.logScanned(*t, children)
 		if err := q.store.children(ctx, *t, children); err != nil {
 			return err
 		}
@@ -631,6 +652,18 @@ func (q *durableQueue) scanUpload(ctx context.Context, c *client.Client, t *dura
 			return readErr
 		}
 	}
+}
+
+// linkRoot is the folder a restored link's target must stay inside: the
+// selected top-level folder the task belongs to, or for an entry selected on
+// its own, the directory it is restored into.
+func linkRoot(p durablePayload) string {
+	relative, err := filepath.Rel(p.Root, p.Path)
+	parts := strings.Split(relative, string(filepath.Separator))
+	if p.Root == "" || err != nil || len(parts) < 2 || parts[0] == ".." {
+		return filepath.Dir(p.Path)
+	}
+	return filepath.Join(p.Root, parts[0])
 }
 func (q *durableQueue) scanRestore(ctx context.Context, c *client.Client, t *durableTask) error {
 	page, err := PlanRestoreDirectory(ctx, c, t.Payload.Entry, t.Payload.Path, t.Payload.Cursor, t.Payload.Policy)
@@ -743,6 +776,7 @@ func (m *Manager) queueAction(scope protocol.Scope, id int, batch bool, action s
 		q.mu.Unlock()
 		return err
 	}
+	m.record("info", "queue action", "action", action, "id", id, "selection", batch)
 	stopping := action == "pause" || action == "cancel"
 	if stopping {
 		for taskID, active := range q.active {
@@ -903,6 +937,7 @@ func (q *durableQueue) persist(write func() error) bool {
 		if err == nil {
 			q.storageError = ""
 		} else {
+			q.logStorage(q.storageError, err)
 			q.storageError = err.Error()
 		}
 		q.mu.Unlock()
@@ -944,6 +979,7 @@ func (m *Manager) wakeAuthenticated(c *client.Client) {
 	_, err := q.store.db.ExecContext(m.base(), `UPDATE transfer_tasks SET retry_at=0 WHERE state='waiting_authentication' AND batch_id IN (SELECT id FROM transfer_batches WHERE server_id=? AND account_id=?)`, account.ServerID, account.AccountID)
 	if err != nil {
 		q.mu.Lock()
+		q.logStorage(q.storageError, err)
 		q.storageError = err.Error()
 		q.mu.Unlock()
 	}

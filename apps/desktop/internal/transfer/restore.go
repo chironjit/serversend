@@ -51,11 +51,14 @@ func PlanRestoreDirectory(ctx context.Context, c *client.Client, entry api.Catal
 			continue
 		}
 		if child.Mode == protocol.Private {
-			name, err := c.PrivateName(ctx, child)
+			name, target, err := c.PrivateNameAndLink(ctx, child)
 			if err != nil {
 				return RestorePage{}, err
 			}
-			child.Standard = &protocol.StandardMetadata{Name: name}
+			child.Standard = &protocol.StandardMetadata{Name: name, LinkTarget: target}
+			if target != "" {
+				child.Kind = api.Link
+			}
 		}
 		if child.ParentID != entry.ID || child.Standard == nil {
 			return RestorePage{}, errors.New("server returned an unexpected restore child")
@@ -79,7 +82,7 @@ func PlanRestoreDirectory(ctx context.Context, c *client.Client, entry api.Catal
 		kind := "download"
 		if child.Kind == api.Directory {
 			kind = "scan_restore"
-		} else if child.Kind != api.File {
+		} else if child.Kind != api.File && child.Kind != api.Link {
 			return RestorePage{}, errors.New("unsupported restore entry type")
 		}
 		result.Tasks = append(result.Tasks, RestoreTask{Kind: kind, Path: path, Entry: child})

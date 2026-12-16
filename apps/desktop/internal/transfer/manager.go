@@ -13,8 +13,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/chironjit/serversend/apps/desktop/internal/applog"
 	"github.com/chironjit/serversend/shared/api"
 	"github.com/chironjit/serversend/shared/client"
 	"github.com/chironjit/serversend/shared/source"
@@ -42,6 +44,8 @@ type File struct {
 	Directory bool   `json:"directory"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	// LinkTarget is set for a stored symbolic link: its target text.
+	LinkTarget string `json:"linkTarget"`
 }
 
 // Item is one upload or download as shown in the transfer list.
@@ -94,6 +98,7 @@ type Manager struct {
 	privateMode bool
 	durable     *durableQueue
 	durableErr  error
+	log         atomic.Pointer[applog.Log]
 }
 
 // workers transfer files concurrently. Small files are dominated by request
@@ -230,9 +235,11 @@ func (m *Manager) Approve(fingerprint string) error {
 	if err != nil {
 		return err
 	}
+	c.SetLogger(m.record)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err = c.VerifyIdentity(ctx); err != nil {
+		m.recordFailure("pairing", c, err)
 		c.Close()
 		return err
 	}
@@ -277,6 +284,7 @@ func (m *Manager) SignIn(ctx context.Context, username, password string) (Step, 
 	}
 	attempt, err := c.Password(ctx, strings.TrimSpace(username), password)
 	if err != nil {
+		m.recordFailure("sign-in", c, err)
 		return Step{}, message(err)
 	}
 	m.mu.Lock()
@@ -356,6 +364,7 @@ func (m *Manager) CompleteSignIn(ctx context.Context, code string) (Account, err
 	}
 	session, err := c.SignIn(ctx, challenge, strings.TrimSpace(code), device)
 	if err != nil {
+		m.recordFailure("sign-in", c, err)
 		return Account{}, message(err)
 	}
 	if session.Role == "admin" {
@@ -367,8 +376,10 @@ func (m *Manager) CompleteSignIn(ctx context.Context, code string) (Account, err
 	m.catalog = map[string]api.CatalogEntry{}
 	m.mu.Unlock()
 	if err := m.saveLogin(c); err != nil {
+		m.recordFailure("saving the sign-in", c, err)
 		return Account{}, err
 	}
+	m.record("info", "signed in", "origin", c.Origin())
 	m.wakeAuthenticated(c)
 	return Account{Scope: string(session.ServerID) + "/" + string(session.AccountID), Username: session.Username, Origin: c.Origin(), ServerID: string(session.ServerID)}, nil
 }
@@ -389,7 +400,10 @@ func (m *Manager) SignOut(ctx context.Context) error {
 	credentialErr := m.forgetLogin(c.Origin())
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return errors.Join(credentialErr, message(c.SignOut(ctx)))
+	signOutErr := c.SignOut(ctx)
+	m.record("info", "signed out", "origin", c.Origin())
+	m.recordFailure("sign-out", c, errors.Join(credentialErr, signOutErr))
+	return errors.Join(credentialErr, message(signOutErr))
 }
 
 // Files lists the account's files sorted by name.
@@ -411,7 +425,7 @@ func (m *Manager) Files(ctx context.Context, parent string) ([]File, error) {
 			continue
 		}
 		catalog[string(entry.ID)] = entry
-		files = append(files, File{ID: string(entry.ID), Name: entry.Standard.Name, Directory: entry.Kind == api.Directory})
+		files = append(files, File{ID: string(entry.ID), Name: entry.Standard.Name, Directory: entry.Kind == api.Directory, LinkTarget: entry.Standard.LinkTarget})
 	}
 	m.mu.Lock()
 	m.catalog = catalog

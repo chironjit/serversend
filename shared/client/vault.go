@@ -83,9 +83,16 @@ func (c *Client) VaultKey() (vault.Key, error) {
 	return c.vault.key, nil
 }
 func (c *Client) PrivateName(ctx context.Context, e api.CatalogEntry) (string, error) {
+	name, _, err := c.PrivateNameAndLink(ctx, e)
+	return name, err
+}
+
+// PrivateNameAndLink decrypts a private entry's name and, for a stored
+// symbolic link, its target; the target is "" for files and folders.
+func (c *Client) PrivateNameAndLink(ctx context.Context, e api.CatalogEntry) (string, string, error) {
 	k, err := c.VaultKey()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer clear(k[:])
 	if e.Kind == api.Directory {
@@ -93,21 +100,21 @@ func (c *Client) PrivateName(ctx context.Context, e api.CatalogEntry) (string, e
 		b := vault.Binding{Scope: protocol.Scope{ServerID: a.ServerID, AccountID: a.AccountID}, FileID: e.ID, Kind: "directory"}
 		p, err := vault.Open(k, e.Private.Payload, b.Bytes())
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		defer clear(p)
 		if protocol.ValidateName(string(p)) != nil {
-			return "", errors.New("invalid private directory name")
+			return "", "", errors.New("invalid private directory name")
 		}
-		return string(p), nil
+		return string(p), "", nil
 	}
 	m, err := c.Manifest(ctx, e)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	meta, key, err := vault.ReadMetadata(k, m)
 	clear(key[:])
-	return meta.Name, err
+	return meta.Name, meta.LinkTarget, err
 }
 func (c *Client) CreatePrivateDirectory(ctx context.Context, parent protocol.ID, name string) (api.CatalogEntry, error) {
 	k, err := c.VaultKey()

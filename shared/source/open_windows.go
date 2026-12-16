@@ -102,3 +102,10 @@ func checkWindows(f *os.File, path string) error {
 	}
 	return check(f, path)
 }
+
+// LinksSupported reports whether ReadLink can read links on this platform.
+// Windows links, junctions and other reparse points stay skipped: recreating
+// them needs their type and, usually, elevated rights.
+const LinksSupported = false
+
+func readLink(path string) (string, error) { return "", &SkipError{path, LinkReason} }

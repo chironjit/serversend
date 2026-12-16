@@ -2,9 +2,21 @@
 
 ## Unreleased
 
+- Symbolic links are stored as links (never followed) for standard and private storage on Linux and macOS, and restored only when the target is relative and stays inside the restored folder; Windows still skips them. Older clients see a link as an empty file. Skipped items appear as one summary per selection instead of one row each.
+
+- Small-file uploads: the server resolves each batched file's target itself, removing one request per file, and a batch may carry up to 4,096 files or 32 MiB (negotiated; older servers and clients keep the previous behaviour).
+
+- Large-file uploads send up to three chunks at once, starting at one and growing while chunks complete quickly. Chunk uploads and downloads are cut off after 30 seconds without progress instead of 30 seconds in total.
+
+- The desktop queue database is pruned: finished uploads keep only a marker, jobs are deleted 30 days after every task has ended (including failed and cancelled ones), and freed space is returned in the background. An existing database is compacted once, which pauses transfers briefly.
+
+- A missing or unreadable local file now fails its transfer instead of waiting for the network indefinitely.
+
+- Desktop diagnostic log: `serversend.log` in the app's private data directory (5 MiB plus one previous file) records connection selection and fallback, sign-in and refresh failures, queue storage errors and every failed, retried, waiting or skipped transfer with its underlying error. **Settings** > **Show log file** opens it. Credentials are never logged, and private transfers log no names or paths.
+
 - Transfer reliability: one failed request no longer closes the connection shared by every other transfer (HTTP/2 keep-alive pings now detect a dead connection instead). A chunk retry that overtakes its own interrupted request is retried rather than failing the file; the server answers it as temporarily unavailable. An identity proof cut short by a timeout or dropped connection is a network error, and a clock difference is reported as such, instead of "the server identity does not match".
 
-- Desktop queue speed: claiming a task no longer slows as the queue grows (about 50 ms per file at 260,000 queued files, now well under 1 ms). A worker claims up to 64 small uploads (8 MiB) together so they share batch requests. The queue database no longer flushes to disk on every commit; after a power loss the last few transfers may be repeated, which can leave a duplicate version of those files.
+- Desktop queue speed: claiming a task no longer slows as the queue grows (about 50 ms per file at 260,000 queued files, now well under 1 ms). A worker claims up to 256 small uploads (8 MiB) together so they share batch requests. The queue database no longer flushes to disk on every commit; after a power loss the last few transfers may be repeated, which can leave a duplicate version of those files.
 
 - Admin **Settings** shows the private HTTPS CA's SHA-256 fingerprint and a **Download CA certificate** button, so the CA no longer has to be copied from the config share. The startup log prints the same fingerprint for comparison. Servers using external certificates show that no private CA exists.
 

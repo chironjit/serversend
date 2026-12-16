@@ -29,6 +29,10 @@ import (
 
 const shutdownTimeout = 10 * time.Second
 
+// requestTimeout bounds a whole request, except file bodies: for those it
+// bounds the time without progress (see httpapi.WithRequestTimeout).
+const requestTimeout = 30 * time.Second
+
 type Server struct {
 	maintenanceCancel context.CancelFunc
 	maintenanceDone   chan struct{}
@@ -43,6 +47,7 @@ type Server struct {
 	transfers         *uploads.Service
 	draining          atomic.Bool
 	drainTimeout      time.Duration
+	requestTimeout    time.Duration
 }
 
 // New validates TLS and writable deployment paths before creating metadata. It
@@ -133,7 +138,7 @@ func New(ctx context.Context, c config.Config) (*Server, error) {
 			}
 		}
 	}()
-	return &Server{maintenanceCancel: maintenanceCancel, maintenanceDone: maintenanceDone, logs: logs, db: db, store: store, locks: locks, tls: httpapi.BindIdentityCertificate(tlsConfig), ca: ca, identity: id, accounts: accounts, transfers: transfers, drainTimeout: shutdownTimeout}, nil
+	return &Server{maintenanceCancel: maintenanceCancel, maintenanceDone: maintenanceDone, logs: logs, db: db, store: store, locks: locks, tls: httpapi.BindIdentityCertificate(tlsConfig), ca: ca, identity: id, accounts: accounts, transfers: transfers, drainTimeout: shutdownTimeout, requestTimeout: requestTimeout}, nil
 }
 
 // newAccounts loads the TOTP protection key before any account request can be
@@ -174,7 +179,7 @@ func (s *Server) Close() error {
 // unready before draining requests. A timeout forcibly closes active requests.
 // The instance is intended for a single Serve call.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
-	return s.serve(ctx, listener, httpapi.New(s.ready, httpapi.WithIdentity(s.signIdentity), httpapi.WithAuthentication(s.accounts), httpapi.WithTransfers(s.transfers), httpapi.WithLogs(s.logs), httpapi.WithCA(s.ca)))
+	return s.serve(ctx, listener, httpapi.New(s.ready, httpapi.WithIdentity(s.signIdentity), httpapi.WithAuthentication(s.accounts), httpapi.WithTransfers(s.transfers), httpapi.WithLogs(s.logs), httpapi.WithCA(s.ca), httpapi.WithRequestTimeout(s.requestTimeout)))
 }
 
 func (s *Server) ready(ctx context.Context) error {
@@ -188,8 +193,8 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, handler http.
 	httpServer := &http.Server{
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context { return httpapi.IdentityConnectionContext(ctx) },
 		Handler:     handler, TLSConfig: s.tls.Clone(),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: s.requestTimeout,
+		WriteTimeout: s.requestTimeout, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 16 << 10,
 	}
 	defer httpServer.Close()

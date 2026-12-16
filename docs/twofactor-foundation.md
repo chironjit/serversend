@@ -28,7 +28,7 @@ Tests cover fresh-secret uniqueness, provisioning parameters and label encoding,
 
 `GenerateRecoveryCodes(scope)` returns ten independently random 128-bit codes, each with its scoped SHA-256 hash. Only display values are returned once to the authenticated account; persist only hashes. The parser accepts compact hexadecimal or the exact four-group display form, ignores ASCII case and outer whitespace, and rejects interior whitespace, incorrect separators, non-ASCII digits and oversized input. Comparison uses constant-time digest comparison. Generation rejects duplicate random values rather than silently issuing fewer codes or retrying indefinitely.
 
-These primitives do not make codes single-use. The account service must consume a matching hash in the same transaction that grants authentication, and atomically replace the whole set on recovery-code renewal. Racing-code consumption, provisional enrollment persistence, secret rotation and reset integration remain Chunk 06 acceptance work.
+These primitives do not make codes single-use. The account service must consume a matching hash in the same transaction that grants authentication, and atomically replace the whole set on recovery-code renewal. Protection-key rotation is not implemented.
 
 ## Durable protection-key helper
 

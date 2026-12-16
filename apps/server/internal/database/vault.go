@@ -47,7 +47,8 @@ func (r *Repository) PutVault(ctx context.Context, account protocol.ID, e vault.
 	})
 }
 
-// PrivateCatalog enriches opaque tree entries with their encrypted metadata.
+// PrivateCatalog enriches opaque tree entries with their encrypted metadata,
+// and marks a standard file whose current version is a stored symbolic link.
 func (r *Repository) PrivateCatalog(ctx context.Context, account protocol.ID, e *api.CatalogEntry) error {
 	var body []byte
 	if e.Kind == api.Directory {
@@ -73,6 +74,10 @@ func (r *Repository) PrivateCatalog(ctx context.Context, account protocol.ID, e 
 			return err
 		}
 		e.Private = m.Private
+		if m.Standard != nil && m.Standard.LinkTarget != "" && e.Standard != nil {
+			e.Kind = api.Link
+			e.Standard.LinkTarget = m.Standard.LinkTarget
+		}
 	}
 	if e.Private != nil {
 		e.Mode = protocol.Private

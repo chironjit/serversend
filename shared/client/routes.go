@@ -21,6 +21,7 @@ type routeTransport struct {
 	routes   []*adaptiveTransport
 	failed   []time.Time
 	selected int
+	log      *logSink
 }
 
 func NewVerifiedRoutes(origin string, endpoints []string, trust Trust) (*Client, error) {
@@ -34,7 +35,7 @@ func NewVerifiedRoutes(origin string, endpoints []string, trust Trust) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	t := &routeTransport{primary: origin, routes: []*adaptiveTransport{c.http.Transport.(*adaptiveTransport)}, failed: make([]time.Time, 1)}
+	t := &routeTransport{log: c.log, primary: origin, routes: []*adaptiveTransport{c.http.Transport.(*adaptiveTransport)}, failed: make([]time.Time, 1)}
 	seen := map[string]bool{origin: true}
 	for _, endpoint := range endpoints {
 		if protocol.ValidateOrigin(endpoint) != nil || seen[endpoint] {
@@ -47,6 +48,9 @@ func NewVerifiedRoutes(origin string, endpoints []string, trust Trust) (*Client,
 			t.Close()
 			return nil, e
 		}
+		// Every route reports to the one logger set on the returned client.
+		route.identity.log = c.log
+		route.http.Transport.(*adaptiveTransport).log = c.log
 		t.routes = append(t.routes, route.http.Transport.(*adaptiveTransport))
 		t.failed = append(t.failed, time.Time{})
 	}
@@ -77,6 +81,7 @@ func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if err != nil {
 			var certificate *tls.CertificateVerificationError
 			if errors.Is(err, ErrIdentityChanged) || errors.As(err, &certificate) {
+				t.log.log("error", "route refused: server identity or certificate not trusted", "route", route.origin, "error", err)
 				return nil, errors.Join(ErrIdentityChanged, err)
 			}
 			if r.Context().Err() != nil {
@@ -85,12 +90,19 @@ func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			t.mu.Lock()
 			t.failed[i] = time.Now().Add(10 * time.Second)
 			t.mu.Unlock()
+			if len(t.routes) > 1 {
+				t.log.log("warn", "route unavailable; trying the next", "route", route.origin, "error", err)
+			}
 			last = err
 			continue
 		}
 		t.mu.Lock()
+		changed := t.selected != i
 		t.selected = i
 		t.mu.Unlock()
+		if changed {
+			t.log.log("info", "route selected", "route", route.origin)
+		}
 		request := r.Clone(r.Context())
 		target, _ := url.Parse(route.origin)
 		request.URL.Scheme, request.URL.Host = target.Scheme, target.Host
@@ -105,6 +117,9 @@ func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if last == nil {
 		last = errors.New("approved routes are temporarily unavailable")
+	}
+	if len(t.routes) > 1 {
+		t.log.log("warn", "no approved route is reachable", "origin", t.primary, "error", last)
 	}
 	return nil, last
 }

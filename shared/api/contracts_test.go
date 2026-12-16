@@ -399,3 +399,36 @@ func FuzzContractDecoders(f *testing.F) {
 		_, _ = DecodeEvent(bytes.NewReader(b))
 	})
 }
+
+func TestLinkEntriesCarryABoundedTargetAndNothingElseDoes(t *testing.T) {
+	p, err := DecodeCatalogPage(bytes.NewReader(fixture(t, "catalog")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := p.Entries[0]
+	entry.Kind = Link
+	if entry.Validate(nil) == nil {
+		t.Fatal("link without a target accepted")
+	}
+	for _, target := range []string{"../a/b", "/absolute/is/only/text", `C:\also\text`} {
+		entry.Standard = &protocol.StandardMetadata{Name: "link", LinkTarget: target}
+		if err := entry.Validate(nil); err != nil {
+			t.Fatalf("%q: %v", target, err)
+		}
+	}
+	for _, target := range []string{"a\x00b", strings.Repeat("a", protocol.MaxLinkTargetBytes+1), "\xff"} {
+		entry.Standard = &protocol.StandardMetadata{Name: "link", LinkTarget: target}
+		if entry.Validate(nil) == nil {
+			t.Fatalf("invalid target %q accepted", target)
+		}
+	}
+	entry.Standard = &protocol.StandardMetadata{Name: "link", LinkTarget: "x"}
+	entry.Kind = File
+	if entry.Validate(nil) == nil {
+		t.Fatal("file with a link target accepted")
+	}
+	entry.Kind, entry.HeadVersionID = Directory, ""
+	if entry.Validate(nil) == nil {
+		t.Fatal("directory with a link target accepted")
+	}
+}

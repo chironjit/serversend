@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/chironjit/serversend/shared/api"
@@ -139,6 +140,49 @@ func TestBatchUploadEndToEnd(t *testing.T) {
 	}
 	group.Wait()
 
+	// A taken name becomes that file's next version: the server resolves the
+	// target, and the stored manifest names the file it chose.
+	var note api.CatalogEntry
+	for _, entry := range page.Entries {
+		if entry.Standard.Name == "note.txt" {
+			note = entry
+		}
+	}
+	path, data := writeFixture(t, t.TempDir(), "note.txt", 2000)
+	var cp client.UploadCheckpoint
+	replaced, err := c.UploadResumable(t.Context(), path, folder.ID, &cp, func(*client.UploadCheckpoint) error { return nil }, nil)
+	if err != nil || replaced.FileID != note.ID || cp.Manifest.FileID != note.ID || !cp.ResolveTarget {
+		t.Fatalf("replacement: %+v, %v", replaced, err)
+	}
+	if history, err := c.History(t.Context(), note.ID, ""); err != nil || len(history.Versions) != 2 {
+		t.Fatalf("replacement history: %+v, %v", history, err)
+	}
+	note.HeadVersionID, note.HeadRevision = replaced.VersionID, replaced.HeadRevision
+	destination := filepath.Join(restored, "replaced")
+	if err := c.Download(t.Context(), note, destination, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(destination); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("replaced file differs: %v", err)
+	}
+
+	// Many small files share requests far beyond the legacy 256 per batch.
+	many := t.TempDir()
+	var failed atomic.Int64
+	for i := range 1500 {
+		path, _ := writeFixture(t, many, fmt.Sprintf("many-%d", i), 16)
+		group.Go(func() {
+			var cp client.UploadCheckpoint
+			if _, err := c.UploadResumable(t.Context(), path, folder.ID, &cp, func(*client.UploadCheckpoint) error { return nil }, nil); err != nil {
+				failed.Add(1)
+			}
+		})
+	}
+	group.Wait()
+	if failed.Load() != 0 {
+		t.Fatalf("%d of 1500 small uploads failed", failed.Load())
+	}
+
 	// Deleting the folder removes every batched object.
 	if err := c.DeleteEntry(t.Context(), folder.ID); err != nil {
 		t.Fatal(err)
@@ -151,7 +195,7 @@ func TestBatchUploadEndToEnd(t *testing.T) {
 	})
 	outcomes, err = c.UploadBatch(t.Context(), files[:1])
 	var refused api.Error
-	if !errors.As(err, &refused) || refused.Code != api.Conflict {
+	if err != nil || !errors.As(outcomes[0].Err, &refused) || refused.Code != api.Conflict {
 		t.Fatalf("upload into deleted folder: %v %v", outcomes, err)
 	}
 }

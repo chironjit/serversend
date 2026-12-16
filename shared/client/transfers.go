@@ -17,10 +17,12 @@ import (
 // Nothing was published; uploading again starts from the new contents.
 var ErrSourceChanged = errors.New("the file changed while it was being uploaded; upload it again")
 
-// Progress receives transmitted and total bytes. It is called from the
-// transferring goroutine and must return quickly.
+// Progress receives transmitted and total bytes. Calls are serialized and
+// never decrease, but may come from another goroutine than the caller's.
 type Progress func(done, total int64)
 
+// Larger chunks would save little now that chunks overlap, and cost more
+// memory per file, more resent bytes per failure and longer single requests.
 const preferredChunkBytes = 4 << 20
 
 func randomID() protocol.ID {
@@ -29,8 +31,8 @@ func randomID() protocol.ID {
 	return protocol.ID(hex.EncodeToString(value))
 }
 
-// Upload sends one regular file as a new standard-mode file. Memory use is one
-// chunk buffer regardless of file size. The file is read twice: once to
+// Upload sends one regular file as a new standard-mode file. Memory use is at most
+// uploadWindow chunk buffers regardless of file size. The file is read twice: once to
 // describe it and once to send it, and any difference aborts the upload.
 func (c *Client) Upload(ctx context.Context, path string, progress Progress) (api.FinalizeResult, error) {
 	return c.UploadTo(ctx, path, "", progress)

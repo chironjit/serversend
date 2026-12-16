@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chironjit/serversend/shared/protocol"
 )
@@ -103,5 +104,51 @@ func (failedReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 func TestDecodeCapabilitiesReadFailure(t *testing.T) {
 	if _, err := DecodeCapabilities(failedReader{}); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("got %v, want read failure", err)
+	}
+}
+
+func TestBatchLimitsAreNegotiated(t *testing.T) {
+	legacy, err := DecodeCapabilities(strings.NewReader(capabilitiesJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := legacy.BatchLimits(); got != (BatchLimits{MaxFiles: 256, MaxBytes: 16, MaxHeaderBytes: MaxControlBytes}) {
+		t.Fatalf("legacy limits: %+v", got)
+	}
+	advertise := func(batch string) (Capabilities, error) {
+		return DecodeCapabilities(strings.NewReader(strings.TrimSuffix(capabilitiesJSON, "}") + `,"features":["batch_upload","batch_upload_target"],"batch":` + batch + `}`))
+	}
+	current, err := advertise(`{"max_files":1000,"max_bytes":1000000,"max_header_bytes":500000}`)
+	if err != nil || !current.Supports(FeatureBatchTarget) || current.BatchLimits() != (BatchLimits{MaxFiles: 1000, MaxBytes: 1000000, MaxHeaderBytes: 500000}) {
+		t.Fatalf("advertised limits: %+v, %v", current.BatchLimits(), err)
+	}
+	// A later server may allow more than this version can send or decode.
+	future, err := advertise(`{"max_files":1000000,"max_bytes":1099511627776,"max_header_bytes":1073741824}`)
+	if err != nil || future.BatchLimits() != (BatchLimits{MaxFiles: MaxBatchFiles, MaxBytes: MaxBatchBytes, MaxHeaderBytes: MaxBatchHeaderBytes}) {
+		t.Fatalf("clamped limits: %+v, %v", future.BatchLimits(), err)
+	}
+	if _, err := advertise(`{"max_files":0,"max_bytes":1,"max_header_bytes":1}`); err == nil {
+		t.Fatal("accepted empty batch limits")
+	}
+
+	limits := protocol.TransferLimits{MinChunkBytes: 4, MaxChunkBytes: 8, MaxRequestBytes: 16, MaxManifestBytes: 16, MaxChunks: 2}
+	file := func(key byte, head protocol.Revision, resolve bool) BatchUploadFile {
+		id := func(c byte) protocol.ID { return protocol.ID(strings.Repeat(string([]byte{key, c}), 16)) }
+		return BatchUploadFile{IdempotencyKey: string(id('0')), Manifest: []byte("{}"), ResolveTarget: resolve,
+			CreateUploadRequest: CreateUploadRequest{FileID: id('1'), VersionID: id('2'), Mode: protocol.Standard, ExpectedHead: head, ManifestBytes: 2}}
+	}
+	two := BatchLimits{MaxFiles: 2, MaxBytes: 64, MaxHeaderBytes: 64}
+	if err := (BatchUploadRequest{Files: []BatchUploadFile{file('a', "0", true), file('b', "7", false)}}).Validate(limits, two); err != nil {
+		t.Fatal(err)
+	}
+	if (BatchUploadRequest{Files: []BatchUploadFile{file('a', "0", true), file('b', "0", true), file('c', "0", true)}}).Validate(limits, two) == nil {
+		t.Fatal("accepted more files than advertised")
+	}
+	// The server chooses the head with the target; a client cannot also name one.
+	if (BatchUploadRequest{Files: []BatchUploadFile{file('a', "7", true)}}).Validate(limits, two) == nil {
+		t.Fatal("accepted a resolved target with an expected head")
+	}
+	if BatchTimeout(1<<20) != 30*time.Second || BatchTimeout(MaxBatchBytes) != 270*time.Second {
+		t.Fatalf("timeouts: %v %v", BatchTimeout(1<<20), BatchTimeout(MaxBatchBytes))
 	}
 }

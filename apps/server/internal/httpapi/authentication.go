@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"context"
 	"github.com/chironjit/serversend/apps/server/internal/auth"
@@ -22,6 +23,7 @@ type options struct {
 	http3          bool
 	logs           *applog.Store
 	ca             []byte
+	timeout        time.Duration
 }
 type Option func(*options)
 

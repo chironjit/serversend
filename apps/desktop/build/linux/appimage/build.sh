@@ -11,11 +11,11 @@ trap 'rm -rf -- "$work"' EXIT
 case "$(uname -m)" in
   x86_64)
     tool_arch=x86_64
-    digest=df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5
+    digest=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
     ;;
   aarch64|arm64)
     tool_arch=aarch64
-    digest=f38e4d7cebf20d8073ec4e00e0a167ac146cd8585fe2f8fe82df27d74f2bd8e1
+    digest=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff
     ;;
   *) echo 'Unsupported AppImage architecture' >&2; exit 1 ;;
 esac
@@ -29,8 +29,8 @@ sed -e "s/^Name=.*/Name=ServerSend/" -e "s/^Exec=.*/Exec=$APP_NAME/" \
   -e "s/^Icon=.*/Icon=$APP_NAME/" "$DESKTOP_FILE" > "$appdir/$APP_NAME.desktop"
 cd "$work"
 curl --fail --location --retry 3 --output linuxdeploy.AppImage \
-  "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$tool_arch.AppImage"
-# Fail if upstream's rolling artifact changes; review and update this pin.
+  "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$tool_arch.AppImage"
+# A tagged release, so the pinned digest stays valid.
 printf '%s  linuxdeploy.AppImage\n' "$digest" | sha256sum --check -
 chmod +x linuxdeploy.AppImage
 # Extracting the tool avoids requiring FUSE on hosted runners.

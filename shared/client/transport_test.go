@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -385,5 +386,56 @@ func TestFailedRequestKeepsSharedConnection(t *testing.T) {
 	}
 	if len(connections) != 1 {
 		t.Fatalf("connections: %d", len(connections))
+	}
+}
+
+// The header wait bounds time without progress: a slow request body outlives
+// it, while a stalled one is cut off.
+func TestRequestBodyProgressExtendsHeaderWait(t *testing.T) {
+	for _, quicEnabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "HTTP2", true: "HTTP3"}[quicEnabled], func(t *testing.T) {
+			server, _ := dualTransportFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+			}), quicEnabled)
+			c, err := New(server.URL, fingerprint(server.Certificate()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.Close)
+			const wait = 200 * time.Millisecond
+			c.http.Transport.(*adaptiveTransport).headerTimeout = wait
+			send := func(pieces int) (time.Duration, error) {
+				reader, writer := io.Pipe()
+				t.Cleanup(func() { writer.Close() })
+				go func() {
+					for i := 0; i < pieces; i++ {
+						if _, err := writer.Write(make([]byte, 1024)); err != nil {
+							return
+						}
+						time.Sleep(wait / 4)
+					}
+					if pieces == 12 {
+						writer.Close()
+					}
+				}()
+				r, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL+api.BasePath+"/slow", reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.ContentLength = 12 * 1024
+				start := time.Now()
+				response, err := c.http.Do(r)
+				if err == nil {
+					response.Body.Close()
+				}
+				return time.Since(start), err
+			}
+			if took, err := send(12); err != nil || took < 2*wait {
+				t.Fatalf("slow upload: %v after %v", err, took)
+			}
+			if took, err := send(3); !errors.Is(err, context.DeadlineExceeded) || took > 10*wait {
+				t.Fatalf("stalled upload: %v after %v", err, took)
+			}
+		})
 	}
 }

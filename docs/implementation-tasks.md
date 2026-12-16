@@ -6,7 +6,7 @@ This is the active delivery roadmap, reorganized on 2026-11-17 around features i
 
 Already implemented: versioned contracts and identity-proof helpers; SQLite foundations and migrations; a TLS server with persistent identity and certificates; administrator bootstrap; Argon2id passwords, mandatory replacement, TOTP and recovery codes; seven-day admin cookies, rotating desktop refresh credentials with 30-day inactivity/60-day second-factor limits, desktop profiles and optional OS-keychain persistence; browser user listing/creation; concurrent standard uploads (eight desktop workers), recursive folders and empty directories; folder browsing/creation; verified whole-file downloads; recoverable trash and explicit purge with journaled cleanup; Tailwind components and theme selection in both interfaces; desktop throughput display; component checks and release workflows.
 
-These are existing building blocks, not completed versions of the features below. The desktop queue now persists standard-mode uploads/restores in SQLite; remembered session credentials use the OS credential store. Upload identities, discovered work, retry schedules and controls survive desktop restart. Catalogs use bounded revision-bound pages, and selected files/folders restore from verified checkpoints. Private mode remains open; standard version history, conflict resolution and recoverable trash are implemented. Hosted CI results, actual Unraid qualification and complete native UI workflows must be verified, not inferred from workflow files. This status review uses the current implementation and previously executed checks recorded in the verification map; it does not represent a fresh test run.
+These are existing building blocks, not completed versions of the features below. The desktop queue now persists standard-mode uploads/restores in SQLite; remembered session credentials use the OS credential store. Upload identities, discovered work, retry schedules and controls survive desktop restart. Catalogs use bounded revision-bound pages, and selected files/folders restore from verified checkpoints. Private mode is implemented (experimental); standard version history, conflict resolution and recoverable trash are implemented. Hosted CI results, actual Unraid qualification and complete native UI workflows must be verified, not inferred from workflow files. This status review uses the current implementation and previously executed checks recorded in the verification map; it does not represent a fresh test run.
 
 ### Delivery status, 2026-11-17
 
@@ -22,11 +22,11 @@ Checked items mean the stated scope is implemented with recorded evidence. Compo
 | 4. Persistent sign-in/devices | Partial | Refresh, installation deduplication, verified trust/scoped storage, self-service/admin devices and browser protections delivered; complete native qualification open |
 | 5. Resumable uploads | Partial | Durable queue/scans, checkpoint reconciliation, controls and bandwidth implemented; native/deployment qualification open |
 | 6. Browsing/restores | Partial | Revision-bound paging, durable file/folder restores and collision/path checks implemented; native/deployment qualification open |
-| 7. Storage visibility | Pending | Existing local throughput display only; accounting and dashboards open |
+| 7. Storage visibility | Implemented (standard) | Native/Unraid qualification open |
 | 8. Versions/trash | Implemented | Standard history/conflict resolution, trash/restore/purge and retention delivered; native filesystem and deployment qualification remain open |
-| 9. Private storage | Pending | Contracts only; format prototype, encryption and recovery open |
+| 9. Private storage | Implemented (experimental) | Independent crypto review and native/Unraid qualification open |
 | 10. Multiple servers/routes | Implemented | Simultaneous scoped clients, combined queues, approved-route failover and explicit trust repair; native LAN/tailnet qualification open |
-| 11. Account administration | Pending | Existing user creation/listing and backend foundations only; complete controls and security policy open |
+| 11. Account administration | Implemented | Target Unraid Argon2id calibration open |
 | 12. Deployment/backup/upgrades | Partial | Unraid template, restore command with replace/clone modes, automatic pre-upgrade backups, compatibility record and release-tag guard delivered; actual Unraid/network qualification open |
 | 13. Background desktop | Partial | Tray/close-to-tray, graceful quit, launch at login, wake recovery, durable global pause, queue controls and bounded events delivered; native platform lifecycle and keyboard/contrast review open |
 | 14. Distribution/qualification | Pending | Existing workflows only; published installers and full platform/scale qualification open |
@@ -49,7 +49,7 @@ For every feature:
 
 **Status:** implemented; native Windows/macOS and picker verification remain open.
 
-**Policy:** skip links, directory redirections and unsupported special files, continue uploading ordinary files and empty directories, and report skipped paths/reasons. Do not follow targets or preserve links on restore. Ordinary hard-linked files upload normally at each selected path.
+**Policy:** skip links, directory redirections and unsupported special files, continue uploading ordinary files and empty directories, and report skipped paths/reasons. Never follow targets. Since 2026-12-15 a symbolic link is stored as a link on Linux/macOS when the server supports it (see [symbolic links](protocol-transfers.md#symbolic-links)); elsewhere it stays skipped. Ordinary hard-linked files upload normally at each selected path.
 
 - [x] Apply the same policy to selected files, selected folders and recursive entries, including broken links and cycles.
 - [x] Open sources without following links, including when a file or ancestor is replaced after scanning.

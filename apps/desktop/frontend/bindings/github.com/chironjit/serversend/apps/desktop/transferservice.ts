@@ -155,6 +155,13 @@ export function LockVault(): $CancellablePromise<void> {
     return $Call.ByID(1164261959);
 }
 
+/**
+ * LogPath is the local diagnostic log file, or "" when there is none.
+ */
+export function LogPath(): $CancellablePromise<string> {
+    return $Call.ByID(1509118159);
+}
+
 export function OpenProfile(origin: string): $CancellablePromise<transfer$0.Account> {
     return $Call.ByID(1263544311, origin);
 }
@@ -233,6 +240,13 @@ export function SetRemember(remember: boolean): $CancellablePromise<void> {
 
 export function SetupVault(pass: string, ack: boolean): $CancellablePromise<string> {
     return $Call.ByID(2816531945, pass, ack);
+}
+
+/**
+ * ShowLog reveals the diagnostic log in the system file manager.
+ */
+export function ShowLog(): $CancellablePromise<void> {
+    return $Call.ByID(4219845703);
 }
 
 export function SignIn(username: string, password: string): $CancellablePromise<transfer$0.Step> {

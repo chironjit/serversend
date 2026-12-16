@@ -33,9 +33,33 @@ func Open(ctx context.Context, dir string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := incrementalVacuum(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := sqlite.Migrate(ctx, db, migrations); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+// incrementalVacuum lets a new database return freed pages in small steps.
+// Opening in WAL mode has already written the header, so the mode needs a
+// VACUUM, which is instant while empty. The queue converts older databases
+// itself once that is worthwhile.
+func incrementalVacuum(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx) // the mode applies to the connection that vacuums
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var tables int
+	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema`).Scan(&tables); err != nil || tables > 0 {
+		return err
+	}
+	if _, err = conn.ExecContext(ctx, `PRAGMA auto_vacuum=INCREMENTAL`); err == nil {
+		_, err = conn.ExecContext(ctx, `VACUUM`)
+	}
+	return err
 }

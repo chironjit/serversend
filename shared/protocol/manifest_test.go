@@ -91,3 +91,21 @@ func TestLogicalNames(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkManifestIsEmptyWithBoundedTarget(t *testing.T) {
+	m := standardManifest()
+	m.Standard.LinkTarget = "../target"
+	if m.Validate(testLimits(), nil) == nil {
+		t.Fatal("link with contents accepted")
+	}
+	m.Chunks, m.TotalBytes = []Chunk{}, 0
+	if err := m.Validate(testLimits(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"a\x00b", "\xff", strings.Repeat("a", MaxLinkTargetBytes+1)} {
+		m.Standard.LinkTarget = target
+		if m.Validate(testLimits(), nil) == nil {
+			t.Fatalf("invalid target %q accepted", target)
+		}
+	}
+}

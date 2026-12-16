@@ -37,7 +37,7 @@ After restoring pinned dependencies and building `apps/desktop/frontend`, run `b
 
 macOS builds target 12.0 (Monterey), using the [shared desktop build setting](desktop-development.md#validation). Packaging verifies the executable's deployment minimum before signing and sets matching bundle metadata. Native CI on a newer macOS version does not replace testing the packaged app on macOS 12.
 
-Linux packaging downloads the scaffold's existing linuxdeploy tool and verifies its pinned SHA-256 before execution. Its upstream `continuous` URL can change: a changed artifact deliberately fails the build until its digest is reviewed and updated in `apps/desktop/build/linux/appimage/build.sh`.
+Linux packaging downloads the scaffold's existing linuxdeploy tool and verifies its pinned SHA-256 before execution. The tool comes from a tagged linuxdeploy release, not the rolling `continuous` one, whose artifact changes and breaks the pin; to upgrade, change the tag and both digests in `apps/desktop/build/linux/appimage/build.sh`.
 
 Desktop checks include consent, postponement, retries, failure handling and prompt rendering tests, plus a native fixture that uses the actual Wails helper to replace the installed binary and relaunch into the new version. The existing Windows/macOS/Linux CI matrix runs that fixture using a Windows executable zip, a signed macOS app bundle zip, or a Linux executable. Linux CI additionally packages and updates two real AppImages using extract-and-run mode. Local Linux executable and AppImage swap/relaunch tests pass; native Windows/macOS results require the hosted matrix to run.
 
@@ -114,6 +114,6 @@ Desktop and server from the same release tag are the only tested combination: CI
 
 | Release | Server schema | Desktop schema | Identity protocol | Tested with |
 | --- | --- | --- | --- | --- |
-| Unreleased (after v0.4.7) | 14 | 3 | 1 | Same-release desktop and server |
+| Unreleased (after v0.4.12) | 14 | 3 | 1 | Same-release desktop and server |
 
 Add a row for each release. Upgrades from every earlier server schema are covered by `TestServerUpgradeEveryPriorSchema`; the pre-upgrade backup and downgrade restore by `TestUpgradeRequiresBackupAndDowngradeRestoresPriorSchema`.

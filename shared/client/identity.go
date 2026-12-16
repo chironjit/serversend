@@ -30,6 +30,7 @@ type Trust struct {
 type identityVerifier struct {
 	mu    sync.Mutex
 	trust Trust
+	log   *logSink
 }
 
 func AuthorityFingerprint(authority string) (string, error) {
@@ -69,11 +70,13 @@ func NewVerified(origin string, trust Trust) (*Client, error) {
 			return nil, err
 		}
 	}
-	verifier := &identityVerifier{trust: trust}
+	sink := &logSink{}
+	verifier := &identityVerifier{trust: trust, log: sink}
 	h2 := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}, ForceAttemptHTTP2: true, ResponseHeaderTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 60 * time.Second}
 	transport := newAdaptiveTransport(origin, h2)
 	transport.authenticate = verifier.verify
-	return &Client{origin: origin, identity: verifier, http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	transport.log = sink
+	return &Client{origin: origin, identity: verifier, log: sink, http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (c *Client) VerifiedTrust() (Trust, error) {
 	if c.identity == nil {
@@ -93,6 +96,7 @@ func (v *identityVerifier) verify(ctx context.Context, origin string, conn http.
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if state.Version != tls.VersionTLS13 || len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
+		v.log.log("error", "server identity rejected: connection is not verified TLS 1.3", "origin", origin)
 		return ErrIdentityChanged
 	}
 	nonce := make([]byte, 32)
@@ -115,6 +119,7 @@ func (v *identityVerifier) verify(ctx context.Context, origin string, conn http.
 		if failure, e := api.DecodeError(io.LimitReader(response.Body, api.MaxEventBytes)); e == nil && failure.Retryable() {
 			return failure
 		}
+		v.log.log("error", "server refused the identity proof request", "origin", origin, "status", response.StatusCode)
 		return errors.New("server identity verification failed; repair the connection before signing in")
 	}
 	// A proof cut short by a timeout or a dropped connection says nothing about
@@ -125,6 +130,7 @@ func (v *identityVerifier) verify(ctx context.Context, origin string, conn http.
 	}
 	proof, err := api.DecodeIdentityProof(bytes.NewReader(raw))
 	if err != nil {
+		v.log.log("error", "server identity rejected: unreadable identity proof", "origin", origin, "error", err)
 		return ErrIdentityChanged
 	}
 	trusted := v.trust.Identity
@@ -139,8 +145,10 @@ func (v *identityVerifier) verify(ctx context.Context, origin string, conn http.
 	if err = proof.Verify(challenge, trusted, state.PeerCertificates[0].Raw, exporter, now); err != nil {
 		// Otherwise valid, but outside its time window: the clocks disagree.
 		if proof.Verify(challenge, trusted, state.PeerCertificates[0].Raw, exporter, time.Unix(proof.IssuedAt, 0)) == nil {
+			v.log.log("error", "server identity proof is outside its time window", "origin", origin, "error", err)
 			return fmt.Errorf("this computer's clock and the server's differ by about %s; correct them and try again", now.Sub(time.Unix(proof.IssuedAt, 0)).Abs().Round(time.Second))
 		}
+		v.log.log("error", "server identity rejected: proof does not match the approved trust", "origin", origin, "server_id", string(proof.ServerID), "error", err)
 		return ErrIdentityChanged
 	}
 	v.trust.Identity = trusted

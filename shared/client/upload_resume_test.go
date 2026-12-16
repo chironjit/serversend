@@ -11,7 +11,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/chironjit/serversend/shared/api"
 	"github.com/chironjit/serversend/shared/protocol"
@@ -32,14 +34,20 @@ type resumeFixture struct {
 	missingRangeLimit  int
 	interrupted        bool
 	saved              []byte
+	mu                 sync.Mutex        // chunks of one file arrive concurrently
+	onChunk            func(index int64) // runs unlocked while a chunk is in flight
 }
 
 func (f *resumeFixture) save(checkpoint *UploadCheckpoint) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var err error
 	f.saved, err = json.Marshal(checkpoint)
 	return err
 }
 func (f *resumeFixture) restored() UploadCheckpoint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var checkpoint UploadCheckpoint
 	if err := json.Unmarshal(f.saved, &checkpoint); err != nil {
 		f.t.Fatal(err)
@@ -50,6 +58,15 @@ func (f *resumeFixture) client() *Client { return recoveryClient(sourceTestTrans
 func (f *resumeFixture) request(r *http.Request) (*http.Response, error) {
 	f.t.Helper()
 	route := strings.TrimPrefix(r.URL.Path, api.BasePath)
+	if f.onChunk != nil && strings.Contains(route, "/chunks/") {
+		index, _ := strconv.ParseInt(route[strings.LastIndex(route, "/")+1:], 10, 64)
+		f.onChunk(index)
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if route == "/catalog/target" {
 		return recoveryResponse(struct {
 			Entry *api.CatalogEntry `json:"entry"`
@@ -154,7 +171,8 @@ func TestUploadResumesMissingOnlyAfterLostAcknowledgement(t *testing.T) {
 		t.Fatal("pause retired its upload")
 	}
 	persisted := f.restored()
-	if persisted.AcknowledgedBytes != 4096 {
+	// Chunk 2 travels beside the interrupted chunk 1 and may be acknowledged.
+	if persisted.AcknowledgedBytes != 4096 && persisted.AcknowledgedBytes != 8192 {
 		t.Fatalf("persisted bytes=%d", persisted.AcknowledgedBytes)
 	}
 	result, err := f.client().UploadResumable(t.Context(), path, "", &persisted, f.save, nil)
@@ -258,9 +276,7 @@ func TestUploadRequeriesTruncatedMissingRanges(t *testing.T) {
 	if _, err := f.client().UploadResumable(t.Context(), path, "", &cp, f.save, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	for _, index := range []int64{0, 2, 4, 6} {
-		f.chunks[index] = true
-	}
+	f.chunks, f.puts = map[int64]bool{0: true, 1: true, 2: true, 4: true, 6: true}, map[int64]int{}
 	f.missingRangeLimit = 1
 	restored := f.restored()
 	if _, err := f.client().UploadResumable(t.Context(), path, "", &restored, f.save, nil); err != nil {
@@ -268,5 +284,139 @@ func TestUploadRequeriesTruncatedMissingRanges(t *testing.T) {
 	}
 	if f.puts[3] != 1 || f.puts[5] != 1 || f.puts[2] != 0 || f.puts[4] != 0 || f.puts[6] != 0 {
 		t.Fatalf("missing range reconciliation: %v", f.puts)
+	}
+}
+
+func windowFixture(t *testing.T, chunks int) (*resumeFixture, string) {
+	f, path := newResumeFixture(t)
+	f.interruptChunk = -1
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), chunks*4096-100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return f, path
+}
+
+func (f *resumeFixture) complete(t *testing.T, checkpoint UploadCheckpoint, chunks int64) {
+	t.Helper()
+	if checkpoint.Result == nil || len(checkpoint.Acknowledged) != 1 || checkpoint.Acknowledged[0] != (api.ChunkRange{Start: 0, End: chunks}) || checkpoint.AcknowledgedBytes != chunks*4096-100 {
+		t.Fatalf("incomplete checkpoint: %+v bytes=%d", checkpoint.Acknowledged, checkpoint.AcknowledgedBytes)
+	}
+	for i := int64(0); i < chunks; i++ {
+		if f.puts[i] != 1 {
+			t.Fatalf("chunk %d transmitted %d times", i, f.puts[i])
+		}
+	}
+}
+
+func TestUploadSendsBoundedWindowOfChunks(t *testing.T) {
+	f, path := windowFixture(t, 12)
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	f.onChunk = func(int64) {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+	}
+	limits := recoveryClient(nil).limits
+	var last int64
+	var checkpoint UploadCheckpoint
+	save := func(cp *UploadCheckpoint) error {
+		// Every saved state must itself be a resumable checkpoint.
+		if cp.Manifest.FileID != "" {
+			if err := cp.validate(limits); err != nil {
+				t.Errorf("saved checkpoint: %v", err)
+			}
+		}
+		return f.save(cp)
+	}
+	_, err := f.client().UploadResumable(t.Context(), path, "", &checkpoint, save, func(done, total int64) {
+		if done < last || done > total {
+			t.Errorf("progress went from %d to %d of %d", last, done, total)
+		}
+		last = done
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if most != uploadWindow {
+		t.Fatalf("most chunks in flight: %d", most)
+	}
+	if last != checkpoint.Manifest.TotalBytes {
+		t.Fatalf("final progress %d", last)
+	}
+	f.complete(t, f.restored(), 12)
+}
+
+func TestUploadWindowStopsCleanlyAndResumes(t *testing.T) {
+	for _, name := range []string{"failure", "cancellation"} {
+		t.Run(name, func(t *testing.T) {
+			f, path := windowFixture(t, 12)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var inFlight sync.WaitGroup
+			f.onChunk = func(index int64) {
+				inFlight.Add(1)
+				defer inFlight.Done()
+				if name == "cancellation" && index == 6 {
+					cancel()
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if name == "failure" {
+				f.interruptChunk = 6
+			}
+			var checkpoint UploadCheckpoint
+			if _, err := f.client().UploadResumable(ctx, path, "", &checkpoint, f.save, nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interruption: %v", err)
+			}
+			inFlight.Wait() // returning must not leave requests behind
+			f.onChunk = nil
+			persisted := f.restored()
+			if err := persisted.validate(recoveryClient(nil).limits); err != nil || persisted.Result != nil || persisted.AcknowledgedBytes < 4096 || persisted.AcknowledgedBytes >= persisted.Manifest.TotalBytes {
+				t.Fatalf("interrupted checkpoint: %v bytes=%d", err, persisted.AcknowledgedBytes)
+			}
+			// Chunks whose acknowledgement the client never recorded are lost here,
+			// as after a crash; the server's missing ranges alone drive the resume.
+			for index := range f.chunks {
+				acknowledged := false
+				for _, r := range persisted.Acknowledged {
+					acknowledged = acknowledged || index >= r.Start && index < r.End
+				}
+				if !acknowledged {
+					delete(f.chunks, index)
+					delete(f.puts, index)
+				}
+			}
+			if _, err := f.client().UploadResumable(t.Context(), path, "", &persisted, f.save, nil); err != nil {
+				t.Fatal(err)
+			}
+			if f.admissions != 1 {
+				t.Fatal("resume changed admission")
+			}
+			f.complete(t, f.restored(), 12)
+		})
+	}
+}
+
+func TestUploadCheckpointFailureStopsChunkWindow(t *testing.T) {
+	f, path := windowFixture(t, 12)
+	sentinel := errors.New("database full")
+	var checkpoint UploadCheckpoint
+	_, err := f.client().UploadResumable(t.Context(), path, "", &checkpoint, func(cp *UploadCheckpoint) error {
+		if cp.AcknowledgedBytes > 0 {
+			return sentinel
+		}
+		return f.save(cp)
+	}, nil)
+	if !errors.Is(err, sentinel) {
+		t.Fatal(err)
+	}
+	if len(f.puts) != 1 {
+		t.Fatalf("chunks sent after a failed checkpoint: %v", f.puts)
 	}
 }

@@ -38,6 +38,7 @@ type adaptiveTransport struct {
 	fallback      bool
 	closed        bool
 	headerTimeout time.Duration
+	log           *logSink
 }
 
 func newAdaptiveTransport(origin string, h2 *http.Transport) *adaptiveTransport {
@@ -145,10 +146,15 @@ func (t *adaptiveTransport) connect(ctx context.Context, fallback bool) (http.Ro
 		}
 		cancel()
 		if err == nil {
+			t.log.log("info", "connected", "origin", t.origin, "transport", "HTTP/3")
 			return conn, nil
 		}
 		if errors.Is(err, ErrIdentityChanged) {
+			t.log.log("error", "connection refused: server identity changed", "origin", t.origin, "transport", "HTTP/3", "error", err)
 			return nil, ErrIdentityChanged
+		}
+		if ctx.Err() == nil {
+			t.log.log("info", "HTTP/3 unavailable; falling back to HTTP/2", "origin", t.origin, "error", err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -159,10 +165,12 @@ func (t *adaptiveTransport) connect(ctx context.Context, fallback bool) (http.Ro
 	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: t.h2.TLSHandshakeTimeout}, Config: config}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
+		t.log.log("warn", "connection failed", "origin", t.origin, "transport", "HTTP/2", "error", err)
 		return nil, err
 	}
 	if conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != http2.NextProtoTLS {
 		conn.Close()
+		t.log.log("warn", "connection failed: server did not negotiate HTTP/2", "origin", t.origin)
 		return nil, errors.New("server did not negotiate HTTP/2 fallback")
 	}
 	transport := &http2.Transport{IdleConnTimeout: t.h2.IdleConnTimeout, MaxHeaderListSize: 16 << 10, StrictMaxConcurrentStreams: true, ReadIdleTimeout: 15 * time.Second, PingTimeout: 10 * time.Second}
@@ -172,6 +180,9 @@ func (t *adaptiveTransport) connect(ctx context.Context, fallback bool) (http.Ro
 	}
 	if err != nil {
 		conn.Close()
+		t.log.log("warn", "connection failed", "origin", t.origin, "transport", "HTTP/2", "error", err)
+	} else {
+		t.log.log("info", "connected", "origin", t.origin, "transport", "HTTP/2")
 	}
 	return client, err
 }
@@ -209,17 +220,22 @@ func (t *adaptiveTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	t.mu.Lock()
 	// One failed request must not abort every other transfer multiplexed on
-	// this connection. Replace it only when the connection itself is dead, or
-	// when QUIC stalled (HTTP/2 detects that itself with keep-alive pings).
+	// this connection. Replace it only when the connection itself is dead.
+	// QUIC keeps its connection only for an error known to be one stream's: a
+	// closed connection can report a failure before its closure is visible,
+	// and a stall must select HTTP/2 (which detects its own with pings).
 	// Another caller may already have established the replacement.
-	if conn == t.quicConn && (t.quicConn.Context().Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
+	var stream *quic.StreamError
+	if conn == t.quicConn && (t.quicConn.Context().Err() != nil || errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &stream)) {
 		t.quicConn = nil
 		t.fallback = true
 		closeConnection(conn)
+		t.log.log("warn", "HTTP/3 connection lost; reconnecting over HTTP/2", "origin", t.origin, "error", err)
 	} else if conn == t.tcpConn {
 		if state := t.tcpConn.State(); state.Closed || state.Closing {
 			t.tcpConn = nil
 			closeConnection(conn)
+			t.log.log("warn", "HTTP/2 connection lost; reconnecting", "origin", t.origin, "error", err)
 		}
 	}
 	t.mu.Unlock()
@@ -250,13 +266,47 @@ func (b *cancelResponseBody) Close() error {
 	return err
 }
 
+// headerWait cancels a request that has waited too long for response headers.
+// Request body bytes handed to the connection restart the wait, so it bounds
+// time without progress rather than the duration of a slow upload.
+type headerWait struct {
+	io.ReadCloser
+	mu      sync.Mutex
+	timer   *time.Timer
+	timeout time.Duration
+	stopped bool
+}
+
+func (w *headerWait) Read(p []byte) (int, error) {
+	n, err := w.ReadCloser.Read(p)
+	if n > 0 {
+		w.mu.Lock()
+		if !w.stopped {
+			w.timer.Reset(w.timeout)
+		}
+		w.mu.Unlock()
+	}
+	return n, err
+}
+
+func (w *headerWait) stop() {
+	w.mu.Lock()
+	w.stopped = true
+	w.timer.Stop()
+	w.mu.Unlock()
+}
+
 // Bound response-header waits on both protocols without imposing the same
-// deadline on a response body that is making progress.
+// deadline on a request or response body that is making progress.
 func (t *adaptiveTransport) roundTrip(conn http.RoundTripper, r *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(r.Context())
-	timer := time.AfterFunc(t.headerTimeout, func() { cancel(context.DeadlineExceeded) })
-	response, err := conn.RoundTrip(r.Clone(ctx))
-	timer.Stop()
+	wait := &headerWait{ReadCloser: r.Body, timeout: t.headerTimeout, timer: time.AfterFunc(t.headerTimeout, func() { cancel(context.DeadlineExceeded) })}
+	request := r.Clone(ctx)
+	if r.Body != nil && r.Body != http.NoBody {
+		request.Body = wait
+	}
+	response, err := conn.RoundTrip(request)
+	wait.stop()
 	if err != nil {
 		if _, quic := conn.(*http3.ClientConn); quic && r.Body != nil {
 			r.Body.Close()

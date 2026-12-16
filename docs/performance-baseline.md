@@ -17,7 +17,7 @@ go test ./apps/server/internal/server -run 'TestHTTP3|TestDual' -count=1
 
 The standard-upload benchmark uses production authorization, SQLite, chunk-object writes and finalization, with a real TLS listener. Onboarding, fixture creation and one warm-up upload are outside the timer. It records server-handler time for upload creation, all chunk requests and finalization independently; remaining client/wire work is part of the end-to-end measurement. The client hashes and reads each source twice. The benchmark fixes advertised chunk sizes to compare 1, 4 and 8 MiB; it does not change production capability limits. Every operation publishes a distinct file/version. A single worker runs sequentially. Each transfer request asserts the requested HTTP version so that an HTTP/3 measurement cannot silently measure fallback instead.
 
-The separate metadata benchmark is a disposable HTTP/2 JSON fixture. Its bounded 128-record batches measure possible request overhead reduction; they are not a production batching API and do not write durable metadata. The scan benchmark enumerates 1,024 directory entries in batches of 128; it does not model all security checks or the complete recursive upload scanner. SHA-256 throughput measures an in-memory buffer. There is no encryption stage while the private format remains unimplemented.
+The separate metadata benchmark is a disposable HTTP/2 JSON fixture. Its bounded 128-record batches measure possible request overhead reduction; they are not a production batching API and do not write durable metadata. The scan benchmark enumerates 1,024 directory entries in batches of 128; it does not model all security checks or the complete recursive upload scanner. SHA-256 throughput measures an in-memory buffer. The benchmark has no encryption stage.
 
 ## Environment and limits of the measurement
 
@@ -118,7 +118,7 @@ On 2026-11-17 the source-free transport race checks passed, followed by the full
 
 ## Open acceptance gates
 
-Encryption/KDF stages, private transfers, resume/reconnect, useful versus retry wire rates, per-user fairness, configurable global resource ceilings, aggregate peak RSS, 100,000-file scale, actual disk flushing, LAN, direct tailnet and relayed tailnet remain unmeasured. Native Windows/macOS transport execution and Unraid TCP/UDP operation remain unqualified. Extend the same rigs as those features arrive; do not mark feature 2 complete from these local samples.
+Private transfer throughput, resume/reconnect, useful versus retry wire rates, per-user fairness, configurable global resource ceilings, aggregate peak RSS, 100,000-file scale, actual disk flushing, LAN, direct tailnet and relayed tailnet remain unmeasured. Native Windows/macOS transport execution and Unraid TCP/UDP operation remain unqualified. Extend the same rigs as those features arrive; do not mark feature 2 complete from these local samples.
 
 ## Storage safety follow-up (2026-11-17)
 

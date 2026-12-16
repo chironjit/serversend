@@ -18,7 +18,14 @@ const bandwidthError = ref('');
 const bandwidthSaved = ref(false);
 const launchAtLogin = ref(false);
 const loginError = ref('');
+const logPath = ref('');
+const logError = ref('');
 onMounted(async () => {
+  try {
+    logPath.value = await TransferService.LogPath();
+  } catch (reason) {
+    logError.value = failure(reason);
+  }
   try {
     bandwidth.value = String((await TransferService.Bandwidth()) / 1048576);
   } catch (reason) {
@@ -44,6 +51,14 @@ async function setBandwidth() {
     bandwidthSaved.value = true;
   } catch (reason) {
     bandwidthError.value = failure(reason);
+  }
+}
+async function showLog() {
+  logError.value = '';
+  try {
+    await TransferService.ShowLog();
+  } catch (reason) {
+    logError.value = failure(reason);
   }
 }
 async function setLaunchAtLogin(value: boolean) {
@@ -121,6 +136,24 @@ async function setLaunchAtLogin(value: boolean) {
             >Quit ServerSend</UiButton
           >
         </div>
+      </div>
+    </UiCard>
+
+    <UiCard as="section" class="grid gap-5 p-5" aria-label="Diagnostics">
+      <UiCardHeader
+        title="Diagnostics"
+        description="Connection problems and failed or retried transfers are recorded in a log file kept only on this device. It never contains passwords, codes or keys, or the names of private files."
+      />
+      <div class="grid gap-2">
+        <p class="text-muted-foreground m-0 font-mono text-xs break-all">
+          {{ logPath || 'The log is unavailable on this device.' }}
+        </p>
+        <div>
+          <UiButton variant="outline" size="sm" :disabled="!logPath" @click="showLog"
+            >Show log file</UiButton
+          >
+        </div>
+        <p v-if="logError" class="text-destructive m-0 text-xs" role="alert">{{ logError }}</p>
       </div>
     </UiCard>
   </div>

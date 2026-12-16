@@ -10,6 +10,7 @@ import {
   FolderPlus,
   History,
   Home,
+  Link2,
   RefreshCw,
   Trash2,
   TriangleAlert,
@@ -455,10 +456,19 @@ onUnmounted(() => {
                 aria-hidden="true"
               >
                 <Folder v-if="file.directory" class="size-4" />
+                <Link2 v-else-if="file.linkTarget" class="size-4" />
                 <FileText v-else class="size-4" />
               </span>
               <span class="truncate text-sm" :class="file.directory ? 'font-medium' : ''">
                 {{ file.name }}
+              </span>
+              <!-- A stored symbolic link: shown with its target, restored as a link. -->
+              <span
+                v-if="file.linkTarget"
+                class="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs"
+                :title="'Symbolic link to ' + file.linkTarget"
+              >
+                → {{ file.linkTarget }}
               </span>
             </button>
             <div
@@ -469,8 +479,8 @@ onUnmounted(() => {
                 size="icon-sm"
                 :disabled="busy"
                 :aria-label="'Download ' + file.name"
-                title="Download…"
-                @click="file.directory ? restore([file.id]) : download(file)"
+                :title="file.linkTarget ? 'Restore link…' : 'Download…'"
+                @click="file.directory || file.linkTarget ? restore([file.id]) : download(file)"
               >
                 <Download aria-hidden="true" />
               </UiButton>

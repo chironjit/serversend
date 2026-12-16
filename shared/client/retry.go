@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/url"
@@ -40,6 +41,7 @@ func retryTransfer(ctx context.Context, operation func() error) error {
 			}
 			delay = max(delay, time.Duration(failure.RetryAfterSeconds)*time.Second)
 		}
+		logOperation(ctx, "warn", "request failed; retrying", "attempt", attempt+1, "delay", delay.Round(time.Millisecond).String(), "error", err)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -64,6 +66,11 @@ func transientTransferError(err error) bool {
 	var failure api.Error
 	if errors.As(err, &failure) {
 		return failure.Retryable()
+	}
+	// A local file error wraps an errno, which would pass for a network error.
+	var local *fs.PathError
+	if errors.As(err, &local) {
+		return false
 	}
 	var network net.Error
 	if errors.As(err, &network) {

@@ -8,7 +8,7 @@ Revisit this specification at every feature acceptance boundary. A document this
 
 ## Delivery priorities after the initial application
 
-As of 2026-11-17, the repository has an experimental end-to-end standard-file workflow: account onboarding, temporary sessions, sequential uploads, directories, verified downloads, permanent deletion and basic administration. Foundations and contract tests do not establish production reliability. The feature task document is the source of current implementation status; the sections below retain the full intended product specification.
+Foundations and contract tests do not establish production reliability. The feature task document is the source of current implementation status; the sections below retain the full intended product specification.
 
 Implement in this priority order, respecting the explicit dependencies in the task document:
 
@@ -49,7 +49,7 @@ Prefer official or upstream-maintained modules where suitable, and established m
 
 Use `pquerna/otp` for server enrollment and code verification; it replaces the earlier `rsc.io/2fa` preference with the user's approval. It provides TOTP validation and QR provisioning, while ServerSend remains responsible for secret protection, throttling, enrollment state and atomic replay prevention. [OTP documentation](https://github.com/pquerna/otp)
 
-`quic-go` remains the proposed QUIC implementation; the encryption-format prototype evaluates established cryptographic libraries and standard Go primitives. Record exact new dependency choices before installation; no dependencies are added by this plan.
+`quic-go` is the adopted QUIC implementation; the encryption-format prototype evaluates established cryptographic libraries and standard Go primitives. Record exact new dependency choices before installation; no dependencies are added by this plan.
 
 ## Repository boundaries and coding rules
 

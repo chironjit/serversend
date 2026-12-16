@@ -109,7 +109,9 @@ const sections: { direction: Direction; title: string; empty: string }[] = [
 ];
 const groups = computed(() => {
   const byBatch = new Map<number, Item[]>();
-  for (const item of props.transfers) {
+  // Skipped items are summarised per selection instead of listed as rows.
+  const listedItems = props.transfers.filter((item) => item.state !== 'skipped');
+  for (const item of listedItems) {
     const list = byBatch.get(item.batchId);
     if (list) list.push(item);
     else byBatch.set(item.batchId, [item]);
@@ -129,7 +131,7 @@ const groups = computed(() => {
     });
   }
   for (const direction of ['upload', 'download'] as const) {
-    const items = props.transfers.filter(
+    const items = listedItems.filter(
       (item) =>
         !listed.has(item.batchId) && (item.direction === 'download') === (direction === 'download'),
     );
@@ -341,7 +343,7 @@ async function togglePaused() {
         <div class="p-5 pb-3">
           <UiCardHeader
             :title="section.title"
-            description="Newest first. Links and unsupported files are skipped."
+            description="Newest first. Skipped items are summarised under each selection."
           />
         </div>
         <UiEmpty
@@ -489,6 +491,20 @@ async function togglePaused() {
                 <summary class="text-muted-foreground hover:text-foreground cursor-pointer">
                   Review skipped items ({{ group.batch.skipped }})
                 </summary>
+                <ul
+                  v-if="group.batch.skippedReasons?.length"
+                  class="m-0 mt-2 grid list-none gap-0.5 p-0"
+                  aria-label="Skipped items by reason"
+                >
+                  <li
+                    v-for="reason in group.batch.skippedReasons"
+                    :key="reason.reason"
+                    class="wrap-anywhere"
+                  >
+                    <span class="font-medium tabular-nums">{{ reason.count }} ×</span>
+                    {{ reason.reason }}
+                  </li>
+                </ul>
                 <ul
                   class="m-0 mt-2 grid list-none gap-2 p-0"
                   aria-label="Skipped paths and reasons"

@@ -108,6 +108,7 @@ type Client struct {
 	appVersion     string
 	origin         string
 	http           *http.Client
+	log            *logSink
 
 	mu                      sync.Mutex
 	session                 api.Session
@@ -118,6 +119,9 @@ type Client struct {
 	store                   func(CredentialState) error
 	limits                  protocol.TransferLimits
 	batchUploads            bool
+	batchTargets            bool
+	batch                   api.BatchLimits
+	links                   bool
 	smallUploads            smallUploadQueue
 }
 
@@ -148,10 +152,13 @@ func NewWithOptions(origin, approvedFingerprint string, options TransportOptions
 			}},
 	}
 	var selected http.RoundTripper = transport
+	sink := &logSink{}
 	if options.PreferHTTP3 {
-		selected = newAdaptiveTransport(origin, transport)
+		adaptive := newAdaptiveTransport(origin, transport)
+		adaptive.log = sink
+		selected = adaptive
 	}
-	return &Client{origin: origin, http: &http.Client{Transport: selected, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{origin: origin, log: sink, http: &http.Client{Transport: selected, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (c *Client) Close() {
@@ -345,6 +352,9 @@ func (c *Client) transferLimits(ctx context.Context) (protocol.TransferLimits, e
 	c.mu.Lock()
 	c.limits = capabilities.Limits
 	c.batchUploads = capabilities.Supports(api.FeatureBatchUpload)
+	c.batchTargets = c.batchUploads && capabilities.Supports(api.FeatureBatchTarget)
+	c.batch = capabilities.BatchLimits()
+	c.links = capabilities.Supports(api.FeatureLinks)
 	c.mu.Unlock()
 	return capabilities.Limits, nil
 }
@@ -370,7 +380,8 @@ func (c *Client) catalogFolder(ctx context.Context, parent protocol.ID, cursor a
 	if parent != "" && parent.Validate() != nil || cursor.Validate() != nil {
 		return api.CatalogPage{}, errors.New("invalid folder or continuation")
 	}
-	query := url.Values{"parent_id": {string(parent)}, "limit": {strconv.Itoa(limit)}}
+	// links=1 lists stored symbolic links as links; older servers ignore it.
+	query := url.Values{"parent_id": {string(parent)}, "limit": {strconv.Itoa(limit)}, "links": {"1"}}
 	if cursor != "" {
 		query.Set("cursor", string(cursor))
 	}

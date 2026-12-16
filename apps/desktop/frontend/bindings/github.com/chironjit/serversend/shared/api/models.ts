@@ -54,6 +54,13 @@ export enum EntryKind {
 
     File = "file",
     Directory = "directory",
+
+    /**
+     * Link is a stored symbolic link: a file whose current version is empty
+     * and carries a link target. Servers report it only to clients that ask
+     * with links=1; other clients see an empty file.
+     */
+    Link = "link",
 };
 
 export interface FilesystemCapacity {

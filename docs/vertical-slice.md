@@ -4,7 +4,7 @@ This slice exists so the server and desktop can be exercised together early. It 
 
 ## What works
 
-Run a server, bootstrap an administrator, onboard the administrator in `/admin/` and create a user, then in the desktop app as that user: approve the server's certificate, replace the temporary password, enroll an authenticator, sign in, upload files of any size, see them listed, and download them again with every chunk verified.
+Run a server, bootstrap an administrator, onboard the administrator in `/admin/` and create a user, then in the desktop app as that user: import the server's CA certificate and approve it, replace the temporary password, enroll an authenticator, sign in, upload files of any size, see them listed, and download them again with every chunk verified.
 
 ## Try it
 
@@ -18,7 +18,7 @@ Uploaded files are browsable under `data/<username>`; metadata is in `config/ser
 | --- | --- | --- |
 | Staying signed in | Rotating desktop credentials survive restart in the OS credential store when Remember sign-in is enabled; ten-minute access tokens stay in memory. Full login after 30 days without refresh; TOTP every 60 days of ongoing use. Browser admin cookies last seven days. | 07, 08 |
 | Server trust | Private CA import or OS roots validate TLS; signed channel-bound proofs pin the stable server identity on every connection. Leaf renewal is silent; CA/identity replacement needs explicit repair. | 08 |
-| Accounts | Browser admin onboarding and user creation are available. Admins cannot use file routes. User creation requires sign-in within five minutes. Device history/revocation and separate password/TOTP resets are exposed; mixed pending resets are blocked. Disablement still has no UI. | 07, 22 |
+| Accounts | Browser admin onboarding and user creation are available. Admins cannot use file routes. User creation requires sign-in within five minutes. Device history/revocation and separate password/TOTP resets are exposed; mixed pending resets are blocked. Accounts can be disabled and enabled in the admin page. | 07, 22 |
 | Uploads | SQLite-persisted selections and bounded scans; eight workers, per-file checkpoints/missing-chunk recovery, empty folders and same-name replacement. Pause/resume/cancel/retry and persisted bandwidth limits survive restart. Fresh standard files up to 1 MiB share bounded batch requests across the eight durable workers; saved identities preserve recovery. | 10, 12–14 |
 | Storage | Chunks are verified and flushed in place before acknowledgement; files are published by journaled rename. Cross-filesystem staging is not implemented. | 11, 23 |
 | Catalog | Folder navigation/creation and 100-entry signed cursor pages. Catalog mutation/expiry/restart invalidates continuation and triggers full refresh. Unchanged revisions return an empty change interval; no retained delta history or catalog mutation event stream yet. Standard version history, conflict selection and recoverable trash are available. Periodic statistics events and account/server storage dashboards are available. | 10, 21 |
@@ -27,7 +27,7 @@ Uploaded files are browsable under `data/<username>`; metadata is in `config/ser
 | Desktop UI | Tailwind components, persisted Light/Dark/System and bounded recent selection/skip summaries; durable queue controls, tray/close-to-tray, launch at login and wake recovery are available; native lifecycle qualification remains. | 09, 16 |
 | Request timeouts | The server's 30-second read/write timeouts apply to each chunk, so links slower than roughly 2 Mbit/s can fail on 4 MiB chunks. | 12, 24 |
 
-Schema version 6 (`006_directories.sql`) adds persistent folders and upload destinations without changing existing file ownership. Existing admin-owned files are retained but unavailable through user-only transfer routes. The manifest and chunk API are still not frozen: the format decision (Chunk 17) and the small-file overhead benchmark come first and may change these tables and routes.
+Existing admin-owned files are retained but unavailable through user-only transfer routes.
 
 ## Verification
 

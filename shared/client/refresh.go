@@ -66,12 +66,24 @@ func (c *Client) EnsureSession(ctx context.Context) error {
 	if c.pending == nil && session.AccessToken != "" && session.ExpiresAt.After(time.Now().Add(time.Minute)) && session.ReauthenticateAt.After(time.Now()) {
 		return nil
 	}
-	return c.rotateLocked(ctx, "")
+	return c.logRefresh(c.rotateLocked(ctx, ""))
 }
 func (c *Client) Reauthenticate(ctx context.Context, code string) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
-	return c.rotateLocked(ctx, code)
+	return c.logRefresh(c.rotateLocked(ctx, code))
+}
+
+func (c *Client) logRefresh(err error) error {
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrTOTPRequired):
+		c.log.log("info", "session refresh needs the authenticator", "origin", c.origin)
+	case errors.Is(err, context.Canceled):
+	default:
+		c.log.log("warn", "session refresh failed", "origin", c.origin, "error", err)
+	}
+	return err
 }
 func (c *Client) rotateLocked(ctx context.Context, code string) error {
 	c.mu.Lock()

@@ -1,6 +1,6 @@
 # ServerSend
 
-ServerSend is a desktop client and private file-storage server for LAN and Tailscale access. The planned server runs in Docker on Unraid. The desktop targets Linux first, then Windows, with macOS support also required.
+ServerSend is a desktop client and private file-storage server for LAN and Tailscale access. The server runs in Docker on Unraid. The desktop targets Linux first, then Windows, with macOS support also required.
 
 The end-to-end test slice supports TLS, persistent server identity/accounts/metadata, browser administrator onboarding and user creation, and desktop user sign-in, file and recursive folder uploads, server folders, verified downloads and live throughput. Administrators manage accounts at `/admin/`; file transfers require a user account. See [local testing](docs/local-testing.md), [Unraid Docker setup](docs/unraid-testing.md), [versioned GHCR releases](docs/releases.md), and [current limits](docs/vertical-slice.md). This remains a development build with persistent resumable uploads and file/folder restores, paginated browsing and durable queue controls. Native platform and deployment qualification remain open.
 
@@ -41,7 +41,7 @@ make check-desktop
 make check-persistence
 ```
 
-Each target delegates to the owning component's `scripts/check.sh`, which can also be invoked with Bash when Make is unavailable. Checks do not install dependencies. A missing desktop build prerequisite is a failed check, not a successful validation of the application.
+Each target delegates to a script in the owning component's `scripts/` directory, which can also be invoked with Bash when Make is unavailable. Checks do not install dependencies. A missing desktop build prerequisite is a failed check, not a successful validation of the application.
 
 See [server development](docs/server-development.md) to run the process or container, [protocol foundation](docs/protocol-foundation.md) for completed Chunk 02 contracts, [SQLite foundation](docs/sqlite-foundation.md) for schemas, scoped repositories, snapshots, fault fixtures and platform qualification, and [TOTP foundation](docs/twofactor-foundation.md) for enrollment and verification helpers. [Requirement verification](docs/requirements-verification.md) distinguishes existing checks from planned acceptance coverage. To run the server and desktop together and upload a file, run `make local-test-server-setup` and `make local-test-desktop` and follow [local end-to-end testing](docs/local-testing.md); the [vertical slice](docs/vertical-slice.md) page lists what is implemented. It is an early end-to-end path with deliberate limits, not yet a usable file-storage product.
 
@@ -107,7 +107,7 @@ docker run --rm --network none --read-only \
 docker start serversend
 ```
 
-Save the printed temporary password (valid one hour), open `https://UNRAID_IP:58443/admin/`, accept the private certificate after checking it is your server, then set a password, enrol TOTP and keep the recovery codes. To stop the browser warning, download the CA certificate from **Settings**, check its fingerprint against `docker logs serversend`, and install it as a trusted authority. Create user accounts there; in the desktop app connect to `UNRAID_IP` and compare the fingerprint with `docker logs serversend`.
+Save the printed temporary password (valid one hour), open `https://UNRAID_IP:58443/admin/`, accept the private certificate after checking it is your server, then set a password, enrol TOTP and keep the recovery codes. To stop the browser warning, download the CA certificate from **Settings**, check its fingerprint against `docker logs serversend`, and install it as a trusted authority. Create user accounts there; in the desktop app connect to `UNRAID_IP`, choose that downloaded CA certificate and compare the imported CA fingerprint with `docker logs serversend`.
 
 ### Updating
 

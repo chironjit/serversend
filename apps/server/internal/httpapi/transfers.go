@@ -24,6 +24,57 @@ func WithTransfers(service *uploads.Service) Option {
 	return func(o *options) { o.transfers = service }
 }
 
+// WithRequestTimeout matches the stall bound of file bodies to the server's
+// request deadline. The default is 30 seconds.
+func WithRequestTimeout(timeout time.Duration) Option {
+	return func(o *options) { o.timeout = timeout }
+}
+
+// bodyProgress replaces the server's fixed request deadline for a file body:
+// the request may run for as long as bytes keep moving, and is cut off once
+// none have moved for the idle time. Each direction has a single user.
+type bodyProgress struct {
+	r          *http.Request
+	controller *http.ResponseController
+	idle       time.Duration
+	last       time.Time
+}
+
+func (p *bodyProgress) moved(n int) {
+	// A revoked session's request (see monitorSession) stays cut off.
+	if now := time.Now(); n > 0 && now.Sub(p.last) >= p.idle/4 && p.r.Context().Err() == nil {
+		p.last = now
+		_ = p.controller.SetReadDeadline(now.Add(p.idle))
+		_ = p.controller.SetWriteDeadline(now.Add(p.idle))
+	}
+}
+
+type progressReader struct {
+	io.ReadCloser
+	*bodyProgress
+}
+
+func (r progressReader) Read(b []byte) (int, error) {
+	n, err := r.ReadCloser.Read(b)
+	r.moved(n)
+	return n, err
+}
+
+type progressWriter struct {
+	io.Writer
+	*bodyProgress
+}
+
+func (w progressWriter) Write(b []byte) (int, error) {
+	n, err := w.Writer.Write(b)
+	w.moved(n)
+	return n, err
+}
+
+func (t *transferRoutes) progress(w http.ResponseWriter, r *http.Request) *bodyProgress {
+	return &bodyProgress{r: r, controller: http.NewResponseController(w), idle: t.idle}
+}
+
 const (
 	sessionsPath       = api.BasePath + "/sessions"
 	currentSessionPath = api.BasePath + "/sessions/current"
@@ -129,12 +180,16 @@ type transferRoutes struct {
 	accounts *auth.Service
 	service  *uploads.Service
 	mux      *http.ServeMux
+	idle     time.Duration
 }
 
 type accountHandler func(w http.ResponseWriter, r *http.Request, account protocol.ID) error
 
-func newTransferRoutes(accounts *auth.Service, service *uploads.Service) *transferRoutes {
-	t := &transferRoutes{accounts: accounts, service: service, mux: http.NewServeMux()}
+func newTransferRoutes(accounts *auth.Service, service *uploads.Service, idle time.Duration) *transferRoutes {
+	if idle <= 0 {
+		idle = 30 * time.Second
+	}
+	t := &transferRoutes{accounts: accounts, service: service, mux: http.NewServeMux(), idle: idle}
 	for pattern, handler := range map[string]accountHandler{
 		"GET " + api.BasePath + "/vault":                                          t.vault,
 		"PUT " + api.BasePath + "/vault":                                          t.vault,
@@ -233,16 +288,20 @@ func (t *transferRoutes) create(w http.ResponseWriter, r *http.Request, account 
 // batch reads the JSON header of the declared length, then streams each
 // file's bytes straight into the object store.
 func (t *transferRoutes) batch(w http.ResponseWriter, r *http.Request, account protocol.ID) error {
-	limits := t.service.Limits()
+	limits, batch := t.service.Limits(), *Capabilities().Batch
 	header, err := strconv.ParseInt(r.Header.Get(api.BatchHeaderBytesHeader), 10, 64)
-	if err != nil || header <= 0 || header > api.MaxControlBytes || r.ContentLength < header || r.Header.Get("Content-Encoding") != "" {
+	if err != nil || header <= 0 || r.ContentLength < header || r.Header.Get("Content-Encoding") != "" {
 		return api.Error{Code: api.InvalidRequest, Message: "Send an uncompressed batch with its header length and a Content-Length"}
 	}
-	if r.ContentLength-header > limits.MaxRequestBytes {
-		return api.Error{Code: api.RequestTooLarge, Message: "Batch exceeds the server's advertised request limit"}
+	if header > batch.MaxHeaderBytes || r.ContentLength > batch.MaxBytes {
+		return api.Error{Code: api.RequestTooLarge, Message: "Batch exceeds the server's advertised batch limits"}
 	}
+	// A large batch needs longer than the server's per-request deadline.
+	controller, deadline := http.NewResponseController(w), time.Now().Add(api.BatchTimeout(r.ContentLength))
+	_ = controller.SetReadDeadline(deadline)
+	_ = controller.SetWriteDeadline(deadline)
 	r.Body = http.MaxBytesReader(w, r.Body, r.ContentLength)
-	request, err := api.DecodeBatchUpload(io.LimitReader(r.Body, header), header, limits)
+	request, err := api.DecodeBatchUpload(io.LimitReader(r.Body, header), limits, batch)
 	if err != nil {
 		return api.Error{Code: api.InvalidRequest, Message: "Send a valid batch of small files within the server's advertised limits"}
 	}
@@ -288,7 +347,7 @@ func (t *transferRoutes) putChunk(w http.ResponseWriter, r *http.Request, accoun
 	if r.ContentLength > t.service.Limits().MaxChunkBytes {
 		return api.Error{Code: api.RequestTooLarge, Message: "Chunk exceeds the server's advertised maximum size"}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, r.ContentLength)
+	r.Body = progressReader{http.MaxBytesReader(w, r.Body, r.ContentLength), t.progress(w, r)}
 	acknowledgement, created, err := t.service.PutChunk(r.Context(), account, protocol.ID(r.PathValue("upload")), index, r.ContentLength, protocol.Digest(r.Header.Get(api.ChunkDigestHeader)), r.Body)
 	if err != nil {
 		return err
@@ -330,6 +389,7 @@ func (t *transferRoutes) catalog(w http.ResponseWriter, r *http.Request, account
 	}
 	page, err := t.service.CatalogPage(r.Context(), account, protocol.ID(query.Get("parent_id")), api.PageRequest{Limit: limit, Cursor: api.Cursor(query.Get("cursor"))})
 	if err == nil {
+		pageWithoutLinks(r, &page)
 		writeJSON(w, r, 200, page)
 	}
 	return err
@@ -375,7 +435,7 @@ func (t *transferRoutes) chunk(w http.ResponseWriter, r *http.Request, account p
 	w.Header().Set(api.ChunkDigestHeader, string(chunk.SHA256))
 	w.WriteHeader(200)
 	// The client verifies the digest; a short copy surfaces there as a mismatch.
-	n, _ := io.Copy(w, io.LimitReader(object, chunk.Bytes))
+	n, _ := io.Copy(progressWriter{w, t.progress(w, r)}, io.LimitReader(object, chunk.Bytes))
 	t.service.RecordTraffic(account, n, 0, 0)
 	return nil
 }

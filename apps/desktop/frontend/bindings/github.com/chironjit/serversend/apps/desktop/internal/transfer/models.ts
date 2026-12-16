@@ -41,6 +41,11 @@ export interface Batch {
      */
     "oversized": number;
     "skippedItems": SkippedItem[] | null;
+
+    /**
+     * SkippedReasons summarises every skipped item by reason, most frequent first.
+     */
+    "skippedReasons": SkipReason[] | null;
     "error": string;
     "cancelled": number;
 
@@ -73,6 +78,11 @@ export interface File {
     "directory": boolean;
     "id": string;
     "name": string;
+
+    /**
+     * LinkTarget is set for a stored symbolic link: its target text.
+     */
+    "linkTarget": string;
 }
 
 export interface FilePage {
@@ -128,6 +138,15 @@ export interface Profile {
     "fingerprint": string;
     "username": string;
     "remember": boolean;
+}
+
+/**
+ * SkipReason counts the skipped items of one selection that share a reason,
+ * so thousands of skips read as a few lines instead of a row each.
+ */
+export interface SkipReason {
+    "reason": string;
+    "count": number;
 }
 
 export interface SkippedItem {

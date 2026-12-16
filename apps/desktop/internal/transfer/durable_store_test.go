@@ -279,7 +279,12 @@ func TestProductionSchedulerPauseResumeAndSkippedReservationRelease(t *testing.T
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				items = m.Transfers()
-				if items[0].State == want {
+				// A skipped file leaves the file rows for the selection's summary.
+				if skip && len(items) == 0 {
+					if batches := m.Batches(); len(batches) == 1 && batches[0].Skipped == 1 && len(batches[0].SkippedReasons) == 1 {
+						break
+					}
+				} else if !skip && items[0].State == want {
 					break
 				}
 				if time.Now().After(deadline) {

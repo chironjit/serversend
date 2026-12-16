@@ -23,7 +23,7 @@ const bridge = vi.hoisted(() => ({
         parent: string,
         cursor: string,
       ) => Promise<{
-        files: { id: string; name: string; directory?: boolean }[];
+        files: { id: string; name: string; directory?: boolean; linkTarget?: string }[];
         nextCursor: string;
         revision: string;
         snapshot: string;
@@ -40,6 +40,8 @@ const bridge = vi.hoisted(() => ({
     QueueHealth: vi.fn<() => Promise<string>>().mockResolvedValue(''),
     SetBandwidth: vi.fn<(bytes: number) => Promise<void>>(),
     Bandwidth: vi.fn<() => Promise<number>>(),
+    LogPath: vi.fn<() => Promise<string>>(),
+    ShowLog: vi.fn<() => Promise<void>>(),
     ChooseAndRestore: vi.fn<(ids: string[], policy: string) => Promise<boolean>>(),
     Devices: vi.fn<(before: string) => Promise<unknown[]>>(),
     RevokeDevice: vi.fn<(id: string) => Promise<void>>(),
@@ -63,7 +65,11 @@ const bridge = vi.hoisted(() => ({
     Batches: vi.fn<() => Promise<unknown[] | null>>(),
     Files:
       vi.fn<
-        (parent: string) => Promise<{ id: string; name: string; directory?: boolean }[] | null>
+        (
+          parent: string,
+        ) => Promise<
+          { id: string; name: string; directory?: boolean; linkTarget?: string }[] | null
+        >
       >(),
     DeleteEntry: vi.fn<(id: string) => Promise<void>>(),
     CreateDirectory: vi.fn<(parent: string, name: string) => Promise<void>>(),
@@ -169,6 +175,8 @@ describe('desktop app', () => {
     bridge.service.Transfers.mockResolvedValue([]);
     bridge.service.Bandwidth.mockResolvedValue(0);
     bridge.service.SetBandwidth.mockResolvedValue();
+    bridge.service.LogPath.mockResolvedValue('/config/ServerSend/serversend.log');
+    bridge.service.ShowLog.mockResolvedValue();
     bridge.service.ChooseAndRestore.mockResolvedValue(true);
     bridge.service.QueueAction.mockImplementation(async (id, batch, action) => {
       if (action === 'cancel')
@@ -519,6 +527,81 @@ describe('desktop app', () => {
     expect(selections.text()).toContain('/Documents/link-99');
     expect(selections.text()).toContain('took 1m 15s · 3.0 MiB · 41.0 KiB/s average');
     expect(selections.find('progress').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('summarises skipped items per selection instead of listing a row for each', async () => {
+    bridge.service.Batches.mockResolvedValue([
+      {
+        id: 1,
+        name: 'project',
+        direction: 'upload',
+        state: 'done_with_skips',
+        files: 1252,
+        completed: 1,
+        failed: 0,
+        directories: 3,
+        skipped: 1251,
+        skippedReasons: [
+          { reason: 'Symbolic link or directory redirection skipped', count: 1250 },
+          { reason: 'Unsupported special file skipped', count: 1 },
+        ],
+        skippedItems: [
+          { path: '/project/node_modules/.bin/tsc', reason: 'Symbolic link skipped' },
+          { path: '/project/run/socket', reason: 'Unsupported special file skipped' },
+        ],
+        error: '',
+        finishedAt: 0,
+      },
+    ]);
+    bridge.service.Transfers.mockResolvedValue([
+      { id: 1, batchId: 1, name: 'main.ts', direction: 'upload', state: 'done', total: 10 },
+      {
+        id: 2,
+        batchId: 1,
+        name: 'tsc',
+        direction: 'upload',
+        state: 'skipped',
+        error: 'Symbolic link',
+      },
+      {
+        id: 3,
+        batchId: 1,
+        name: 'socket',
+        direction: 'upload',
+        state: 'skipped',
+        error: 'Special',
+      },
+    ]);
+    const wrapper = await onboard();
+    await goto(wrapper, 'Transfers');
+    const selections = wrapper.get('[aria-label="Uploads"]');
+    const rows = selections.findAll('[aria-label="Files: project"] li');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.text()).toContain('main.ts');
+    expect(selections.text()).toContain('1 of 1252 files · 1251 skipped');
+    expect(selections.text()).toContain('Review skipped items (1251)');
+    const reasons = selections.findAll('[aria-label="Skipped items by reason"] li');
+    expect(reasons).toHaveLength(2);
+    expect(reasons[0]!.text()).toBe('1250 × Symbolic link or directory redirection skipped');
+    expect(selections.text()).toContain('/project/node_modules/.bin/tsc');
+    expect(selections.text()).toContain('Showing 2 of 1251 skipped paths');
+    wrapper.unmount();
+  });
+
+  it('shows a stored symbolic link with its target and restores it as a link', async () => {
+    bridge.service.Files.mockResolvedValue([
+      { id: 'f1', name: 'report.txt', directory: false, linkTarget: '' },
+      { id: 'l1', name: 'tsc', directory: false, linkTarget: '../typescript/bin/tsc' },
+    ]);
+    const wrapper = await onboard();
+    const files = wrapper.get('[aria-label="Files"]');
+    expect(files.text()).toContain('→ ../typescript/bin/tsc');
+    expect(files.findAll('[title^="Symbolic link to"]')).toHaveLength(1);
+    await wrapper.get('[aria-label="Download tsc"]').trigger('click');
+    await flushPromises();
+    expect(bridge.service.ChooseAndRestore).toHaveBeenLastCalledWith(['l1'], 'fail');
+    expect(bridge.service.ChooseAndDownload).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -963,6 +1046,16 @@ describe('desktop app', () => {
       .find((button) => button.text() === 'Quit ServerSend')!
       .trigger('click');
     expect(bridge.background.Quit).toHaveBeenCalled();
+    const diagnostics = wrapper.get('[aria-label="Diagnostics"]');
+    expect(diagnostics.text()).toContain('/config/ServerSend/serversend.log');
+    bridge.service.ShowLog.mockRejectedValueOnce(new Error('No file manager'));
+    await button(wrapper, 'Show log file').trigger('click');
+    await flushPromises();
+    expect(diagnostics.get('[role="alert"]').text()).toContain('No file manager');
+    await button(wrapper, 'Show log file').trigger('click');
+    await flushPromises();
+    expect(bridge.service.ShowLog).toHaveBeenCalledTimes(2);
+    expect(diagnostics.find('[role="alert"]').exists()).toBe(false);
     await goto(wrapper, 'Transfers');
     bridge.service.QueueAction.mockRejectedValueOnce(new Error('Queue update failed'));
     await wrapper.get('[aria-label="Resume paused.txt"]').trigger('click');
