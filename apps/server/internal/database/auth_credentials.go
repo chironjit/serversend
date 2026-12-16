@@ -33,7 +33,7 @@ func scanCredentials(row interface{ Scan(...any) error }) (Credentials, error) {
 }
 
 func (r *Repository) CredentialsByUsername(ctx context.Context, username string) (Credentials, error) {
-	return scanCredentials(r.db.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM accounts WHERE username=?`, username))
+	return scanCredentials(r.read.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM accounts WHERE username=?`, username))
 }
 
 // RecordPasswordFailure serializes persistent account backoff. The applied

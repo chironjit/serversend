@@ -8,18 +8,30 @@ import (
 	"github.com/chironjit/serversend/shared/sqlite"
 )
 
-// Repository groups server metadata operations on one database handle. Methods
-// that modify multiple rows use a short transaction and never let it escape
-// its callback. Authorization and business rules belong to the caller.
+// Repository groups server metadata operations. Methods that modify multiple
+// rows use a short transaction and never let it escape its callback.
+// Authorization and business rules belong to the caller.
+//
+// Every write, and every read a write depends on, uses db's single
+// connection inside one transaction. Standalone reads use read, which may be
+// a separate read-only pool so they do not wait behind writes; each sees
+// everything committed before it started.
 type Repository struct {
-	db *sql.DB
+	db   *sql.DB
+	read *sql.DB
 
 	journalMu sync.Mutex
 	applied   int64 // journal entries applied to the filesystem
 	cleared   int64 // and deleted from the journal
 }
 
-func NewRepository(db *sql.DB) *Repository { return &Repository{db: db} }
+func NewRepository(db *sql.DB) *Repository { return &Repository{db: db, read: db} }
+
+// ReadFrom sends standalone reads to a handle from OpenReader.
+func (r *Repository) ReadFrom(read *sql.DB) *Repository {
+	r.read = read
+	return r
+}
 
 // write also forgets applied journal entries within the same transaction,
 // saving a commit per filesystem change. Until then an applied sequence

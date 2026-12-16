@@ -21,7 +21,7 @@ type TOTPSecret struct {
 
 func (r *Repository) TOTPSecret(ctx context.Context, account protocol.ID) (TOTPSecret, error) {
 	var s TOTPSecret
-	err := r.db.QueryRowContext(ctx, `SELECT envelope,confirmed,last_step FROM totp_secrets WHERE account_id=?`, account).Scan(&s.Envelope, &s.Confirmed, &s.LastStep)
+	err := r.read.QueryRowContext(ctx, `SELECT envelope,confirmed,last_step FROM totp_secrets WHERE account_id=?`, account).Scan(&s.Envelope, &s.Confirmed, &s.LastStep)
 	return s, err
 }
 
@@ -29,7 +29,7 @@ func (r *Repository) TOTPSecret(ctx context.Context, account protocol.ID) (TOTPS
 // while encrypted secrets that need the lost key are still retained.
 func (r *Repository) HasTOTPSecrets(ctx context.Context) (bool, error) {
 	var count int
-	err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM totp_secrets`).Scan(&count)
+	err := r.read.QueryRowContext(ctx, `SELECT count(*) FROM totp_secrets`).Scan(&count)
 	return count != 0, err
 }
 

@@ -20,7 +20,7 @@ func (r *Repository) AccountAudit(ctx context.Context, before int64) (api.Accoun
 		args = append(args, before)
 	}
 	query += ` ORDER BY e.id DESC LIMIT ?`
-	rows, err := r.db.QueryContext(ctx, query, append(args, auditPageLimit+1)...)
+	rows, err := r.read.QueryContext(ctx, query, append(args, auditPageLimit+1)...)
 	if err != nil {
 		return api.AccountAuditPage{}, err
 	}

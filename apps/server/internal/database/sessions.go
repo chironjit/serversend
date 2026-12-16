@@ -67,10 +67,18 @@ func (r *Repository) CreateSession(ctx context.Context, s *DeviceSession, tokenH
 // SessionByToken returns sql.ErrNoRows for unknown, expired and revoked
 // sessions alike: disablement, resets and TOTP resets change auth_epoch.
 func (r *Repository) SessionByToken(ctx context.Context, tokenHash string, now time.Time) (DeviceSession, error) {
-	s, err := sessionByToken(ctx, r.db, tokenHash, now)
-	if err == nil {
-		_, err = r.db.ExecContext(ctx, `UPDATE device_sessions SET last_seen=? WHERE id=? AND last_seen<?`, now.UnixMilli(), s.ID, now.Add(-30*time.Second).UnixMilli())
+	s, err := sessionByToken(ctx, r.read, tokenHash, now)
+	if err != nil {
+		return s, err
 	}
+	// Only a stale last_seen takes the write connection, so an authorization
+	// check does not wait behind transfers.
+	stale := now.Add(-30 * time.Second).UnixMilli()
+	var due int
+	if r.read.QueryRowContext(ctx, `SELECT count(*) FROM device_sessions WHERE id=? AND last_seen<?`, s.ID, stale).Scan(&due) == nil && due == 0 {
+		return s, nil
+	}
+	_, err = r.db.ExecContext(ctx, `UPDATE device_sessions SET last_seen=? WHERE id=? AND last_seen<?`, now.UnixMilli(), s.ID, stale)
 	return s, err
 }
 

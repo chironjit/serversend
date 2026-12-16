@@ -57,11 +57,11 @@ func (r *Repository) BeginChallenge(ctx context.Context, c Credentials, ch AuthC
 func (r *Repository) Challenge(ctx context.Context, tokenHash string, now time.Time) (Credentials, AuthChallenge, error) {
 	var ch AuthChallenge
 	var expires int64
-	err := r.db.QueryRowContext(ctx, `SELECT token_hash,account_id,scope,credential_revision,auth_epoch,expires_at,coalesce(device_id,'') FROM auth_challenges WHERE token_hash=? AND expires_at>?`, tokenHash, now.UnixMilli()).Scan(&ch.TokenHash, &ch.AccountID, &ch.Scope, &ch.Revision, &ch.Epoch, &expires, &ch.DeviceID)
+	err := r.read.QueryRowContext(ctx, `SELECT token_hash,account_id,scope,credential_revision,auth_epoch,expires_at,coalesce(device_id,'') FROM auth_challenges WHERE token_hash=? AND expires_at>?`, tokenHash, now.UnixMilli()).Scan(&ch.TokenHash, &ch.AccountID, &ch.Scope, &ch.Revision, &ch.Epoch, &expires, &ch.DeviceID)
 	if err != nil {
 		return Credentials{}, ch, err
 	}
-	c, err := scanCredentials(r.db.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM accounts WHERE id=?`, ch.AccountID))
+	c, err := scanCredentials(r.read.QueryRowContext(ctx, `SELECT `+credentialColumns+` FROM accounts WHERE id=?`, ch.AccountID))
 	ch.ExpiresAt = time.UnixMilli(expires).UTC()
 	if err != nil {
 		return c, ch, err

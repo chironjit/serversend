@@ -168,7 +168,7 @@ func commitBatchFile(ctx context.Context, tx *sql.Tx, account protocol.ID, file 
 // RecordedKeys reports which of an account's idempotency keys already name
 // an upload.
 func (r *Repository) RecordedKeys(ctx context.Context, account protocol.ID, keys []string) (map[string]bool, error) {
-	query, err := r.db.PrepareContext(ctx, `SELECT count(*) FROM uploads WHERE account_id=? AND idempotency_key=? AND file_id IS NOT NULL`)
+	query, err := r.read.PrepareContext(ctx, `SELECT count(*) FROM uploads WHERE account_id=? AND idempotency_key=? AND file_id IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}

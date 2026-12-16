@@ -12,6 +12,9 @@
   - Desktop: a saved sign-in that could not be restored at launch because the server was unreachable is retried in the background, so queued transfers resume without signing in again.
   - Desktop: cancelling finishes while all transfers are paused, and files that never started are cancelled at once rather than one at a time. A task whose saved state cannot be read fails alone instead of blocking the queue.
   - Desktop: HTTP/3 connections send keep-alives so a dead server is noticed within 30 seconds. **Show log file** no longer closes the file manager after ten seconds on Linux, and the log no longer records a line per cancelled file.
+  - Server: reads (session checks, folder listings, upload status, download lookups) use a separate read-only connection pool, so they no longer queue behind transfer writes on the single write connection. A folder listing also no longer takes the write lock.
+  - Desktop: while a server cannot be reached its transfers are held and one is tried every 5 to 30 seconds, instead of every queued transfer failing in turn. Any answer from the server releases them.
+  - Desktop: the transfers view reads through its own connection, so refreshing it does not delay the workers, and a finished job's totals are remembered instead of being counted again on every refresh.
 
 - Symbolic links are stored as links (never followed) for standard and private storage on Linux and macOS, and restored only when the target is relative and stays inside the restored folder; Windows still skips them. Older clients see a link as an empty file. Skipped items appear as one summary per selection instead of one row each.
 

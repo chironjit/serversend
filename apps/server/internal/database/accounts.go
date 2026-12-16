@@ -43,7 +43,7 @@ func (r *Repository) GetAccount(ctx context.Context, id protocol.ID) (Account, e
 	}
 	var account Account
 	var millis int64
-	err := r.db.QueryRowContext(ctx, `SELECT id,username,role,state,totp_enrolled,disabled,created_at FROM accounts WHERE id=?`, id).Scan(&account.ID, &account.Username, &account.Role, &account.Status.State, &account.Status.TOTPEnrolled, &account.Status.Disabled, &millis)
+	err := r.read.QueryRowContext(ctx, `SELECT id,username,role,state,totp_enrolled,disabled,created_at FROM accounts WHERE id=?`, id).Scan(&account.ID, &account.Username, &account.Role, &account.Status.State, &account.Status.TOTPEnrolled, &account.Status.Disabled, &millis)
 	if err != nil {
 		return Account{}, err
 	}

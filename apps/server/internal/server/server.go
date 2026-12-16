@@ -38,6 +38,7 @@ type Server struct {
 	maintenanceDone   chan struct{}
 	logs              *applog.Store
 	db                *sql.DB
+	read              *sql.DB // read-only pool beside db
 	store             *storage.Store
 	locks             *instancelock.Locks
 	tls               *tls.Config
@@ -84,24 +85,33 @@ func New(ctx context.Context, c config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open metadata: %w", err)
 	}
+	read, err := database.OpenReader(ctx, c.ConfigDir)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open metadata reader: %w", err)
+	}
 	id, err := identity.LoadOrCreate(ctx, db)
 	if err != nil {
+		read.Close()
 		db.Close()
 		return nil, err
 	}
-	accounts, err := newAccounts(ctx, db, c.ConfigDir, id)
+	accounts, err := newAccounts(ctx, db, read, c.ConfigDir, id)
 	if err != nil {
+		read.Close()
 		db.Close()
 		return nil, err
 	}
 	store, err := storage.Open(c.DataDir)
 	if err != nil {
+		read.Close()
 		db.Close()
 		return nil, err
 	}
-	transfers, err := uploads.New(database.NewRepository(db), store, protocol.ID(id.ID), httpapi.Capabilities().Limits, nil, uploads.StoragePolicy{GlobalBytes: c.GlobalBytes, UserBytes: c.UserBytes, MinFreeBytes: c.MinFreeBytes})
+	transfers, err := uploads.New(database.NewRepository(db).ReadFrom(read), store, protocol.ID(id.ID), httpapi.Capabilities().Limits, nil, uploads.StoragePolicy{GlobalBytes: c.GlobalBytes, UserBytes: c.UserBytes, MinFreeBytes: c.MinFreeBytes})
 	if err != nil {
 		store.Close()
+		read.Close()
 		db.Close()
 		return nil, err
 	}
@@ -109,6 +119,7 @@ func New(ctx context.Context, c config.Config) (*Server, error) {
 	logs, err := applog.Open(c.ConfigDir)
 	if err != nil {
 		store.Close()
+		read.Close()
 		db.Close()
 		return nil, fmt.Errorf("open application logs: %w", err)
 	}
@@ -138,14 +149,14 @@ func New(ctx context.Context, c config.Config) (*Server, error) {
 			}
 		}
 	}()
-	return &Server{maintenanceCancel: maintenanceCancel, maintenanceDone: maintenanceDone, logs: logs, db: db, store: store, locks: locks, tls: httpapi.BindIdentityCertificate(tlsConfig), ca: ca, identity: id, accounts: accounts, transfers: transfers, drainTimeout: shutdownTimeout, requestTimeout: requestTimeout}, nil
+	return &Server{maintenanceCancel: maintenanceCancel, maintenanceDone: maintenanceDone, logs: logs, db: db, read: read, store: store, locks: locks, tls: httpapi.BindIdentityCertificate(tlsConfig), ca: ca, identity: id, accounts: accounts, transfers: transfers, drainTimeout: shutdownTimeout, requestTimeout: requestTimeout}, nil
 }
 
 // newAccounts loads the TOTP protection key before any account request can be
 // served. A key is created only while no encrypted secret depends on one; a
 // missing key beside retained secrets is a restore fault that stops startup.
-func newAccounts(ctx context.Context, db *sql.DB, configDir string, id identity.Identity) (*auth.Service, error) {
-	repo := database.NewRepository(db)
+func newAccounts(ctx context.Context, db, read *sql.DB, configDir string, id identity.Identity) (*auth.Service, error) {
+	repo := database.NewRepository(db).ReadFrom(read)
 	retained, err := repo.HasTOTPSecrets(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("inspect two-factor state: %w", err)
@@ -172,7 +183,7 @@ func (s *Server) Close() error {
 	s.maintenanceCancel()
 	<-s.maintenanceDone
 	s.logs.Add("info", "Server stopped")
-	return errors.Join(s.logs.Close(), s.store.Close(), s.db.Close(), s.locks.Close())
+	return errors.Join(s.logs.Close(), s.store.Close(), s.read.Close(), s.db.Close(), s.locks.Close())
 }
 
 // Serve owns listener and serves TLS only. Cancellation marks the process

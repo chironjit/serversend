@@ -126,7 +126,7 @@ func (r *Repository) RestoreTrash(ctx context.Context, account, id protocol.ID, 
 	})
 }
 func (r *Repository) TrashPage(ctx context.Context, account, after protocol.ID, limit int) ([]api.CatalogEntry, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT t.id,t.parent_id,t.name,t.directory,coalesce(f.head_version_id,''),coalesce(f.head_revision,d.revision) FROM trash_entries t LEFT JOIN files f ON f.account_id=t.account_id AND f.id=t.id LEFT JOIN directories d ON d.account_id=t.account_id AND d.id=t.id WHERE t.account_id=? AND t.id>? ORDER BY t.id LIMIT ?`, account, after, limit)
+	rows, err := r.read.QueryContext(ctx, `SELECT t.id,t.parent_id,t.name,t.directory,coalesce(f.head_version_id,''),coalesce(f.head_revision,d.revision) FROM trash_entries t LEFT JOIN files f ON f.account_id=t.account_id AND f.id=t.id LEFT JOIN directories d ON d.account_id=t.account_id AND d.id=t.id WHERE t.account_id=? AND t.id>? ORDER BY t.id LIMIT ?`, account, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func (r *Repository) TrashPage(ctx context.Context, account, after protocol.ID, 
 	return entries, rows.Err()
 }
 func (r *Repository) History(ctx context.Context, account, file, after protocol.ID, limit int) ([]api.VersionInfo, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT v.id,v.total_bytes,v.manifest,v.created_at,coalesce(u.state='conflicted' AND v.resolved=0,0) FROM versions v LEFT JOIN uploads u ON u.account_id=v.account_id AND u.id=v.upload_id WHERE v.account_id=? AND v.file_id=? AND v.id>? ORDER BY v.id LIMIT ?`, account, file, after, limit)
+	rows, err := r.read.QueryContext(ctx, `SELECT v.id,v.total_bytes,v.manifest,v.created_at,coalesce(u.state='conflicted' AND v.resolved=0,0) FROM versions v LEFT JOIN uploads u ON u.account_id=v.account_id AND u.id=v.upload_id WHERE v.account_id=? AND v.file_id=? AND v.id>? ORDER BY v.id LIMIT ?`, account, file, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (r *Repository) SelectVersion(ctx context.Context, account, file, version p
 	})
 }
 func (r *Repository) Retention(ctx context.Context) (p api.RetentionPolicy, err error) {
-	err = r.db.QueryRowContext(ctx, `SELECT trash_days,version_days FROM retention_policy WHERE id=1`).Scan(&p.TrashDays, &p.VersionDays)
+	err = r.read.QueryRowContext(ctx, `SELECT trash_days,version_days FROM retention_policy WHERE id=1`).Scan(&p.TrashDays, &p.VersionDays)
 	return
 }
 func (r *Repository) SetRetention(ctx context.Context, p api.RetentionPolicy) error {
@@ -238,7 +238,7 @@ func (r *Repository) Collect(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id,id FROM trash_entries WHERE deleted_at<=? ORDER BY deleted_at LIMIT 100`, now.Add(-time.Duration(p.TrashDays)*24*time.Hour).UnixMilli())
+	rows, err := r.read.QueryContext(ctx, `SELECT account_id,id FROM trash_entries WHERE deleted_at<=? ORDER BY deleted_at LIMIT 100`, now.Add(-time.Duration(p.TrashDays)*24*time.Hour).UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -312,12 +312,12 @@ func (r *Repository) UploadTarget(ctx context.Context, account, parent protocol.
 	if err := r.CheckDirectory(ctx, account, parent); err != nil {
 		return nil, err
 	}
-	if err := activeEntry(ctx, r.db, account, parent); err != nil {
+	if err := activeEntry(ctx, r.read, account, parent); err != nil {
 		return nil, err
 	}
 	e := api.CatalogEntry{ParentID: parent, Kind: api.File, Mode: protocol.Standard, Standard: &protocol.StandardMetadata{Name: name}}
 	var rev uint64
-	err := r.db.QueryRowContext(ctx, `SELECT id,head_version_id,head_revision FROM files WHERE account_id=? AND parent_id=? AND name=? AND hidden=0`, account, parent, name).Scan(&e.ID, &e.HeadVersionID, &rev)
+	err := r.read.QueryRowContext(ctx, `SELECT id,head_version_id,head_revision FROM files WHERE account_id=? AND parent_id=? AND name=? AND hidden=0`, account, parent, name).Scan(&e.ID, &e.HeadVersionID, &rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -328,7 +328,7 @@ func (r *Repository) UploadTarget(ctx context.Context, account, parent protocol.
 	// Report a stored symbolic link, so an unchanged link is not stored again.
 	// Only an empty version can be one; larger manifests are not read.
 	var raw []byte
-	err = r.db.QueryRowContext(ctx, `SELECT manifest FROM versions WHERE account_id=? AND file_id=? AND id=? AND total_bytes=0`, account, e.ID, e.HeadVersionID).Scan(&raw)
+	err = r.read.QueryRowContext(ctx, `SELECT manifest FROM versions WHERE account_id=? AND file_id=? AND id=? AND total_bytes=0`, account, e.ID, e.HeadVersionID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &e, nil
 	}

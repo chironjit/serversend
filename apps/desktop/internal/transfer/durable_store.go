@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"github.com/chironjit/serversend/shared/vault"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chironjit/serversend/apps/desktop/internal/database"
@@ -49,8 +51,35 @@ type durableTask struct {
 type durableStore struct {
 	dir string
 	db  *sql.DB
-	key func(protocol.Scope) (vault.Key, error)
+	// read serves the views, so a refresh neither waits for nor delays the
+	// workers on db's single connection.
+	read *sql.DB
+	key  func(protocol.Scope) (vault.Key, error)
+
+	settledMu  sync.Mutex
+	settled    map[int]settledBatch
+	settledGen int // bumped by every change that can reach a finished job
 }
+
+// settledBatch is the computed view of a job whose tasks have all ended.
+// Counting a large finished job again on every refresh is the dominant cost
+// of the transfers view.
+type settledBatch struct {
+	state    string // as stored, to notice a job that was resumed or retried
+	finished int64
+	view     Batch
+}
+
+// forget drops every remembered job view. Each write that can change an
+// ended task calls it: user actions, pruning and expiry.
+func (s *durableStore) forget() {
+	s.settledMu.Lock()
+	s.settled = nil
+	s.settledGen++
+	s.settledMu.Unlock()
+}
+
+func (s *durableStore) close() error { return errors.Join(s.read.Close(), s.db.Close()) }
 
 func openDurable(ctx context.Context, dir string) (*durableStore, error) {
 	db, err := database.Open(ctx, dir)
@@ -63,7 +92,12 @@ func openDurable(ctx context.Context, dir string) (*durableStore, error) {
 		db.Close()
 		return nil, err
 	}
-	return &durableStore{db: db, dir: dir}, nil
+	read, err := sqlite.OpenReader(ctx, filepath.Join(dir, database.Filename))
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &durableStore{db: db, read: read, dir: dir}, nil
 }
 func (s *durableStore) create(ctx context.Context, scope protocol.Scope, name string, tasks []durableTask) (int, error) {
 	if err := scope.Validate(); err != nil {
@@ -449,7 +483,7 @@ func (s *durableStore) children(ctx context.Context, parent durableTask, childre
 // items lists recent tasks. Skipped tasks are left out: each selection
 // reports them as a count with reasons instead (see skipReasons).
 func (s *durableStore) items(ctx context.Context, scope protocol.Scope) ([]Item, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t JOIN transfer_batches b ON b.id=t.batch_id WHERE b.server_id=? AND b.account_id=? AND t.state<>'skipped' ORDER BY (t.state IN ('active','cancelling')) DESC,t.id DESC LIMIT 200`, scope.ServerID, scope.AccountID)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+taskColumns+` FROM transfer_tasks t JOIN transfer_batches b ON b.id=t.batch_id WHERE b.server_id=? AND b.account_id=? AND t.state<>'skipped' ORDER BY (t.state IN ('active','cancelling')) DESC,t.id DESC LIMIT 200`, scope.ServerID, scope.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -474,6 +508,7 @@ func (t durableTask) item() Item {
 	return Item{Scope: string(t.Scope.ServerID) + "/" + string(t.Scope.AccountID), ID: t.ID, BatchID: t.BatchID, Name: t.Name, Direction: direction, State: t.State, Done: t.Done, Total: t.Total, Error: t.Error}
 }
 func (s *durableStore) control(ctx context.Context, scope protocol.Scope, id int, batch bool, action string) error {
+	defer s.forget()
 	return sqlite.Write(ctx, s.db, func(tx *sql.Tx) error {
 		filter := `id=? AND batch_id IN (SELECT id FROM transfer_batches WHERE server_id=? AND account_id=?)`
 		if batch {
@@ -556,7 +591,7 @@ func (s *durableStore) control(ctx context.Context, scope protocol.Scope, id int
 	})
 }
 func (s *durableStore) batches(ctx context.Context, scope protocol.Scope) ([]Batch, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,state,created_at,finished_at FROM transfer_batches WHERE server_id=? AND account_id=? ORDER BY id DESC LIMIT 100`, scope.ServerID, scope.AccountID)
+	rows, err := s.read.QueryContext(ctx, `SELECT id,name,state,created_at,finished_at FROM transfer_batches WHERE server_id=? AND account_id=? ORDER BY id DESC LIMIT 100`, scope.ServerID, scope.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -576,9 +611,22 @@ func (s *durableStore) batches(ctx context.Context, scope protocol.Scope) ([]Bat
 	if err != nil {
 		return nil, err
 	}
+	s.settledMu.Lock()
+	gen := s.settledGen
+	s.settledMu.Unlock()
 	for i := range batches {
 		b := &batches[i]
-		rs, err := s.db.QueryContext(ctx, `SELECT kind,state,count(*),coalesce(sum(total),0),max(error) FROM transfer_tasks WHERE batch_id=? GROUP BY kind,state`, b.ID)
+		stored := b.State
+		s.settledMu.Lock()
+		known, ok := s.settled[b.ID]
+		s.settledMu.Unlock()
+		if ok && known.state == stored && known.finished == b.FinishedAt {
+			*b = known.view
+			b.SkippedItems = slices.Clone(known.view.SkippedItems)
+			continue
+		}
+		private := false // a private item's path shows only while unlocked
+		rs, err := s.read.QueryContext(ctx, `SELECT kind,state,count(*),coalesce(sum(total),0),max(error) FROM transfer_tasks WHERE batch_id=? GROUP BY kind,state`, b.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -671,12 +719,12 @@ func (s *durableStore) batches(ctx context.Context, scope protocol.Scope) ([]Bat
 			}
 		}
 		if b.Skipped > 0 {
-			err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM transfer_tasks WHERE batch_id=? AND state='skipped' AND error=?`, b.ID, client.PrivateTooLargeReason).Scan(&b.Oversized)
+			err = s.read.QueryRowContext(ctx, `SELECT count(*) FROM transfer_tasks WHERE batch_id=? AND state='skipped' AND error=?`, b.ID, client.PrivateTooLargeReason).Scan(&b.Oversized)
 			if err != nil {
 				return nil, err
 			}
 		}
-		details, err := s.db.QueryContext(ctx, `SELECT id,payload,error FROM transfer_tasks WHERE batch_id=? AND state='skipped' ORDER BY id LIMIT 100`, b.ID)
+		details, err := s.read.QueryContext(ctx, `SELECT id,payload,error FROM transfer_tasks WHERE batch_id=? AND state='skipped' ORDER BY id LIMIT 100`, b.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -695,12 +743,25 @@ func (s *durableStore) batches(ctx context.Context, scope protocol.Scope) ([]Bat
 				details.Close()
 				return nil, err
 			}
+			private = private || p.Private
 			b.SkippedItems = append(b.SkippedItems, SkippedItem{Path: p.Path, Reason: reason, ID: id, Unencrypted: reason == client.PrivateTooLargeReason})
 		}
 		err = details.Err()
 		details.Close()
 		if err != nil {
 			return nil, err
+		}
+		if pending == 0 && !private {
+			s.settledMu.Lock()
+			if s.settledGen == gen {
+				if s.settled == nil {
+					s.settled = map[int]settledBatch{}
+				}
+				view := *b
+				view.SkippedItems = slices.Clone(b.SkippedItems)
+				s.settled[b.ID] = settledBatch{state: stored, finished: b.FinishedAt, view: view}
+			}
+			s.settledMu.Unlock()
 		}
 	}
 	return batches, nil

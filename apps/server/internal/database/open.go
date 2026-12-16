@@ -31,6 +31,11 @@ func Open(ctx context.Context, configDir string) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenReader opens read-only connections to the database Open has prepared.
+func OpenReader(ctx context.Context, configDir string) (*sql.DB, error) {
+	return sqlite.OpenReader(ctx, filepath.Join(configDir, Filename))
+}
+
 // fileTreeVersion replaced the object store; earlier file metadata cannot be
 // carried over because the change was made before release.
 const fileTreeVersion = 11

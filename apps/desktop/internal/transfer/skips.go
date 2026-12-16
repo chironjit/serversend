@@ -18,7 +18,7 @@ type SkipReason struct {
 // skipReasons groups a durable selection's skipped tasks, most frequent first.
 func (s *durableStore) skipReasons(ctx context.Context, batch int) ([]SkipReason, error) {
 	reasons := []SkipReason{}
-	rows, err := s.db.QueryContext(ctx, `SELECT error,count(*) FROM transfer_tasks WHERE batch_id=? AND state='skipped' GROUP BY error ORDER BY count(*) DESC,error LIMIT ?`, batch, maxSkipReasons)
+	rows, err := s.read.QueryContext(ctx, `SELECT error,count(*) FROM transfer_tasks WHERE batch_id=? AND state='skipped' GROUP BY error ORDER BY count(*) DESC,error LIMIT ?`, batch, maxSkipReasons)
 	if err != nil {
 		return reasons, err
 	}

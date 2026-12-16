@@ -16,7 +16,7 @@ func (r *Repository) CheckDirectory(ctx context.Context, account, parent protoco
 		return nil
 	}
 	var id string
-	err := r.db.QueryRowContext(ctx, `SELECT id FROM directories WHERE account_id=? AND id=?`, account, parent).Scan(&id)
+	err := r.read.QueryRowContext(ctx, `SELECT id FROM directories WHERE account_id=? AND id=?`, account, parent).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.Error{Code: api.NotFound, Message: "Destination folder does not exist for this account"}
 	}

@@ -112,11 +112,11 @@ func (r *Repository) CreateTransfer(ctx context.Context, t Transfer, capacity ..
 }
 
 func (r *Repository) Transfer(ctx context.Context, account, id protocol.ID) (Transfer, error) {
-	return scanTransfer(r.db.QueryRowContext(ctx, `SELECT `+transferColumns+` FROM uploads WHERE account_id=? AND id=? AND file_id IS NOT NULL`, account, id))
+	return scanTransfer(r.read.QueryRowContext(ctx, `SELECT `+transferColumns+` FROM uploads WHERE account_id=? AND id=? AND file_id IS NOT NULL`, account, id))
 }
 
 func (r *Repository) StoredChunks(ctx context.Context, account, upload protocol.ID) ([]StoredChunk, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT chunk_index,byte_count,digest,byte_offset FROM chunks WHERE account_id=? AND upload_id=? ORDER BY chunk_index`, account, upload)
+	rows, err := r.read.QueryContext(ctx, `SELECT chunk_index,byte_count,digest,byte_offset FROM chunks WHERE account_id=? AND upload_id=? ORDER BY chunk_index`, account, upload)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func (r *Repository) StoredChunks(ctx context.Context, account, upload protocol.
 
 func (r *Repository) StoredChunk(ctx context.Context, account, upload protocol.ID, index int64) (StoredChunk, error) {
 	c := StoredChunk{Index: index}
-	err := r.db.QueryRowContext(ctx, `SELECT byte_count,digest,byte_offset FROM chunks WHERE account_id=? AND upload_id=? AND chunk_index=?`, account, upload, index).Scan(&c.Bytes, &c.Digest, &c.Offset)
+	err := r.read.QueryRowContext(ctx, `SELECT byte_count,digest,byte_offset FROM chunks WHERE account_id=? AND upload_id=? AND chunk_index=?`, account, upload, index).Scan(&c.Bytes, &c.Digest, &c.Offset)
 	return c, err
 }
 
@@ -267,7 +267,7 @@ func (r *Repository) CatalogWindow(ctx context.Context, account, parent, after p
 	if account.Validate() != nil || parent != "" && parent.Validate() != nil || after != "" && after.Validate() != nil || limit < 1 || limit > api.MaxPageSize+1 {
 		return 0, nil, api.Error{Code: api.InvalidRequest, Message: "Invalid catalog query"}
 	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := r.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, nil, err
 	}
@@ -306,7 +306,7 @@ func (r *Repository) CatalogWindow(ctx context.Context, account, parent, after p
 
 func (r *Repository) CatalogRevision(ctx context.Context, account protocol.ID) (uint64, error) {
 	var revision uint64
-	err := r.db.QueryRowContext(ctx, `SELECT catalog_revision FROM accounts WHERE id=?`, account).Scan(&revision)
+	err := r.read.QueryRowContext(ctx, `SELECT catalog_revision FROM accounts WHERE id=?`, account).Scan(&revision)
 	return revision, err
 }
 
@@ -315,6 +315,6 @@ func (r *Repository) CatalogRevision(ctx context.Context, account protocol.ID) (
 func (r *Repository) Version(ctx context.Context, account, file, version protocol.ID) ([]byte, protocol.ID, error) {
 	var manifest []byte
 	var upload protocol.ID
-	err := r.db.QueryRowContext(ctx, `SELECT manifest,upload_id FROM versions WHERE account_id=? AND file_id=? AND id=?`, account, file, version).Scan(&manifest, &upload)
+	err := r.read.QueryRowContext(ctx, `SELECT manifest,upload_id FROM versions WHERE account_id=? AND file_id=? AND id=?`, account, file, version).Scan(&manifest, &upload)
 	return manifest, upload, err
 }

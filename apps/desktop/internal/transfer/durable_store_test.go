@@ -28,7 +28,7 @@ func queueFixture(t *testing.T) (*durableStore, protocol.Scope) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.db.Close() })
+	t.Cleanup(func() { store.close() })
 	return store, protocol.Scope{ServerID: "11111111111111111111111111111111", AccountID: "22222222222222222222222222222222"}
 }
 func TestDurableSchedulerFairnessWaitsAndScope(t *testing.T) {
@@ -424,5 +424,49 @@ func TestUnreadableTaskDoesNotBlockTheQueue(t *testing.T) {
 	var state string
 	if err := s.db.QueryRow(`SELECT state FROM transfer_tasks WHERE name='a'`).Scan(&state); err != nil || state != "failed" {
 		t.Fatalf("unreadable task state %q %v", state, err)
+	}
+}
+
+func TestFinishedJobViewIsRememberedUntilItChanges(t *testing.T) {
+	s, scope := queueFixture(t)
+	batch, err := s.create(t.Context(), scope, "job", []durableTask{{Kind: "upload", Name: "a", Payload: durablePayload{Path: "a"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.claim(t.Context(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := func() Batch {
+		t.Helper()
+		batches, err := s.batches(t.Context(), scope)
+		if err != nil || len(batches) != 1 {
+			t.Fatalf("batches: %v %+v", err, batches)
+		}
+		return batches[0]
+	}
+	if got := view(); got.State != "running" || len(s.settled) != 0 {
+		t.Fatalf("running job remembered: %+v", got)
+	}
+	if err := s.finish(t.Context(), task, "failed", "refused", 0); err != nil {
+		t.Fatal(err)
+	}
+	first := view()
+	if first.State != "failed" || first.Failed != 1 || len(s.settled) != 1 {
+		t.Fatalf("finished job not remembered: %+v", first)
+	}
+	// The remembered view is served without counting: a change made behind
+	// the store's back is not seen.
+	if _, err := s.db.Exec(`UPDATE transfer_tasks SET error='edited'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := view(); got.Error != "refused" || got.FinishedAt != first.FinishedAt {
+		t.Fatalf("finished job counted again: %+v", got)
+	}
+	if err := s.control(t.Context(), scope, batch, true, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	if got := view(); got.State != "running" || got.Failed != 0 {
+		t.Fatalf("retried job served from memory: %+v", got)
 	}
 }

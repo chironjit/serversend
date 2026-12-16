@@ -66,6 +66,7 @@ func replacePayload(ctx context.Context, tx *sql.Tx, id int, payload []byte) err
 // their full payload, such as those finished by an earlier version. It returns
 // where the next step starts and whether any tasks remain.
 func (s *durableStore) pruneStep(ctx context.Context, after int) (int, bool, error) {
+	defer s.forget()
 	next, last := after, 0
 	err := sqlite.Write(ctx, s.db, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(id),0) FROM transfer_tasks`).Scan(&last); err != nil {
@@ -131,6 +132,7 @@ func (s *durableStore) stampFinished(ctx context.Context, now time.Time) error {
 // the retention period ago, then the job itself, and reports whether it found
 // such a job. Jobs with any unfinished task are kept whatever their age.
 func (s *durableStore) expireStep(ctx context.Context, now time.Time) (bool, error) {
+	defer s.forget()
 	var staged []int
 	found := false
 	err := sqlite.Write(ctx, s.db, func(tx *sql.Tx) error {

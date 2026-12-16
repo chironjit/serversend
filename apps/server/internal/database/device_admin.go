@@ -22,7 +22,7 @@ func (r *Repository) Devices(ctx context.Context, account protocol.ID, now time.
 	if len(before) > 0 {
 		query += ` LIMIT 100`
 	}
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rows, err := r.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

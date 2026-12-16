@@ -49,7 +49,69 @@ type durableQueue struct {
 	nextByte     time.Time
 	rateChanged  chan struct{}
 	logMu        sync.Mutex
-	vaultWaits   map[int]bool // tasks whose vault wait is already logged
+	vaultWaits   map[int]bool                  // tasks whose vault wait is already logged
+	holds        map[*client.Client]serverHold // unreachable servers; guarded by mu
+}
+
+// serverHold keeps workers from claiming a server's tasks while it cannot be
+// reached, so an outage costs one probing task per wait instead of an attempt
+// from every queued task.
+type serverHold struct {
+	until   time.Time
+	wait    time.Duration
+	probing bool // one task is testing the server
+}
+
+const (
+	holdStart = 5 * time.Second
+	holdLimit = 30 * time.Second
+)
+
+// unreachable starts a hold, or lengthens it when the probe failed. Failures
+// of tasks that were already running when the hold began do not lengthen it.
+func (q *durableQueue) unreachable(c *client.Client) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	h, held := q.holds[c]
+	now := time.Now()
+	switch {
+	case !held:
+		h.wait = holdStart
+	case h.probing:
+		h.wait = min(2*h.wait, holdLimit)
+	case now.Before(h.until):
+		return
+	}
+	if q.holds == nil {
+		q.holds = map[*client.Client]serverHold{}
+	}
+	q.holds[c] = serverHold{until: now.Add(h.wait), wait: h.wait}
+	if !held {
+		q.manager.record("warn", "server unreachable; holding its transfers until one gets through", "origin", c.Origin())
+	}
+}
+
+// reachable ends a hold: the server answered.
+func (q *durableQueue) reachable(c *client.Client) {
+	q.mu.Lock()
+	_, held := q.holds[c]
+	delete(q.holds, c)
+	q.mu.Unlock()
+	if held {
+		q.manager.record("info", "server reachable again; resuming its transfers", "origin", c.Origin())
+		q.notify()
+	}
+}
+
+// inconclusive ends a probe that never learned whether the server answers,
+// so the next claim probes again.
+func (q *durableQueue) inconclusive(c *client.Client) {
+	q.mu.Lock()
+	if h, held := q.holds[c]; held && h.probing {
+		h.probing = false
+		q.holds[c] = h
+	}
+	q.mu.Unlock()
 }
 
 func (m *Manager) enableDurable(dir string) error {
@@ -75,7 +137,7 @@ func (m *Manager) enableDurable(dir string) error {
 	var bandwidth int64
 	err = store.db.QueryRowContext(m.base(), `SELECT value FROM transfer_preferences WHERE key='bandwidth'`).Scan(&bandwidth)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		store.db.Close()
+		store.close()
 		lock.Close()
 		return err
 	}
@@ -83,7 +145,7 @@ func (m *Manager) enableDurable(dir string) error {
 	var paused bool
 	err = store.db.QueryRowContext(m.base(), `SELECT value FROM transfer_preferences WHERE key='paused'`).Scan(&paused)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		store.db.Close()
+		store.close()
 		lock.Close()
 		return err
 	}
@@ -105,7 +167,7 @@ func (m *Manager) enableDurable(dir string) error {
 			c.Close()
 		}
 		m.mu.Unlock()
-		store.db.Close()
+		store.close()
 		lock.Close()
 		close(q.closed)
 	}()
@@ -150,6 +212,10 @@ func (q *durableQueue) work() {
 			if blocked {
 				continue
 			}
+			hold, held := q.holds[c]
+			if held && (hold.probing || time.Now().Before(hold.until)) {
+				continue
+			}
 			a, ok := c.Account()
 			if !ok {
 				continue
@@ -174,6 +240,10 @@ func (q *durableQueue) work() {
 			if err == nil {
 				task, chosen = t, c
 				q.cursor = (i + 1) % len(clients)
+				if held {
+					hold.probing = true
+					q.holds[c] = hold
+				}
 				break
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
@@ -271,6 +341,7 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 			retry = time.Now().Add(30 * time.Second).UnixMilli()
 			msg = message(err).Error()
 		}
+		q.answered(c, err)
 		if t.Payload.Private && !privateSafe(state, msg) {
 			msg = privateAttention
 		}
@@ -294,9 +365,14 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 	last := time.Now()
 	lastDone := t.Done
 	rateDone := t.Done
+	proved := false
 	progress := func(done, total int64) {
 		delta := max(int64(0), done-rateDone)
 		rateDone = done
+		if delta > 0 && !proved {
+			proved = true
+			q.reachable(c) // a long transfer need not finish to end a hold
+		}
 		q.throttle(ctx, delta)
 		t.Done, t.Total = done, total
 		if t.Kind == "download" {
@@ -472,6 +548,7 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 		msg = privateAttention // as stored, so live and reloaded views agree
 	}
 	q.logOutcome(t, state, msg, err, retry)
+	q.answered(c, err)
 	if !q.persist(func() error {
 		if e := q.store.save(q.manager.base(), t); e != nil {
 			return e
@@ -483,6 +560,20 @@ func (q *durableQueue) run(ctx context.Context, c *client.Client, t durableTask)
 	t.State, t.Error = state, msg
 	q.manager.emit(t.item())
 	q.notify()
+}
+
+// answered records what a finished task learned about its server.
+func (q *durableQueue) answered(c *client.Client, err error) {
+	switch {
+	case errors.Is(err, context.Canceled) || errors.Is(err, errContinue) || errors.Is(err, vault.ErrLocked):
+		q.inconclusive(c) // stopped, yielded or locked before learning anything
+	case networkFailure(err):
+		q.unreachable(c)
+	default:
+		// Success or a refusal both mean an answer. A purely local failure
+		// lands here too; a wrongly ended hold is restarted by the next task.
+		q.reachable(c)
+	}
 }
 
 // unknownErrorRetries bounds automatic retries of an unrecognised error.

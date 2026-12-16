@@ -78,3 +78,37 @@ func open(ctx context.Context, filename, synchronous string) (*sql.DB, error) {
 	}
 	return db, nil
 }
+
+// readers bounds concurrent reads; WAL lets them run beside the one writer.
+const readers = 4
+
+// OpenReader opens read-only connections to a database that Open has already
+// created and put in WAL mode. Reads on it do not wait for the write
+// connection, and each sees everything committed before it began.
+func OpenReader(ctx context.Context, filename string) (*sql.DB, error) {
+	if !filepath.IsAbs(filename) || strings.ContainsRune(filename, '\x00') {
+		return nil, errors.New("SQLite filename must be an absolute filesystem path")
+	}
+	path := filepath.ToSlash(filepath.Clean(filename))
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	uri := url.URL{Scheme: "file", Path: path}
+	uri.RawQuery = url.Values{
+		"mode":          {"rw"}, // WAL readers update the shared index; query_only forbids writes
+		"_busy_timeout": {"5000"},
+		"_query_only":   {"on"},
+		"_cache_size":   {"-2048"},
+	}.Encode()
+	db, err := sql.Open("sqlite3", uri.String())
+	if err != nil {
+		return nil, fmt.Errorf("open SQLite reader: %w", err)
+	}
+	db.SetMaxOpenConns(readers)
+	db.SetMaxIdleConns(readers)
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize SQLite reader: %w", err)
+	}
+	return db, nil
+}

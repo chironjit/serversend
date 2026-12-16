@@ -86,7 +86,7 @@ func (r *Repository) Journal(ctx context.Context) ([]storage.Op, int64, error) {
 	r.journalMu.Lock()
 	applied := r.applied
 	r.journalMu.Unlock()
-	rows, err := r.db.QueryContext(ctx, `SELECT id,kind,source,target FROM storage_journal WHERE id>? ORDER BY id`, applied)
+	rows, err := r.read.QueryContext(ctx, `SELECT id,kind,source,target FROM storage_journal WHERE id>? ORDER BY id`, applied)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -218,12 +218,12 @@ func versionLocation(ctx context.Context, q querier, account, file, version prot
 }
 
 func (r *Repository) VersionLocation(ctx context.Context, account, file, version protocol.ID) (VersionLocation, error) {
-	return versionLocation(ctx, r.db, account, file, version)
+	return versionLocation(ctx, r.read, account, file, version)
 }
 
 // EachVersion visits every retained version's location, for startup checks.
 func (r *Repository) EachVersion(ctx context.Context, visit func(VersionLocation) error) error {
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id,file_id,id FROM versions`)
+	rows, err := r.read.QueryContext(ctx, `SELECT account_id,file_id,id FROM versions`)
 	if err != nil {
 		return err
 	}
@@ -258,7 +258,7 @@ func (r *Repository) EachVersion(ctx context.Context, visit func(VersionLocation
 func (r *Repository) OpenUploadEnd(ctx context.Context, upload protocol.ID) (bool, int64, error) {
 	var open bool
 	var end int64
-	err := r.db.QueryRowContext(ctx, `SELECT u.state='open',coalesce((SELECT max(byte_offset+byte_count) FROM chunks c WHERE c.account_id=u.account_id AND c.upload_id=u.id),0) FROM uploads u WHERE u.id=?`, upload).Scan(&open, &end)
+	err := r.read.QueryRowContext(ctx, `SELECT u.state='open',coalesce((SELECT max(byte_offset+byte_count) FROM chunks c WHERE c.account_id=u.account_id AND c.upload_id=u.id),0) FROM uploads u WHERE u.id=?`, upload).Scan(&open, &end)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, 0, nil
 	}

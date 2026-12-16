@@ -54,7 +54,7 @@ func (r *Repository) GetUpload(ctx context.Context, accountID, id protocol.ID) (
 	}
 	var upload Upload
 	var millis int64
-	err := r.db.QueryRowContext(ctx, `SELECT account_id,id,state,mode,idempotency_key,expected_bytes,created_at FROM uploads WHERE account_id=? AND id=?`, accountID, id).Scan(&upload.AccountID, &upload.ID, &upload.State, &upload.Mode, &upload.IdempotencyKey, &upload.ExpectedBytes, &millis)
+	err := r.read.QueryRowContext(ctx, `SELECT account_id,id,state,mode,idempotency_key,expected_bytes,created_at FROM uploads WHERE account_id=? AND id=?`, accountID, id).Scan(&upload.AccountID, &upload.ID, &upload.State, &upload.Mode, &upload.IdempotencyKey, &upload.ExpectedBytes, &millis)
 	if err != nil {
 		return Upload{}, err
 	}

@@ -92,6 +92,6 @@ func (r *Repository) RetireUploads(ctx context.Context, now time.Time, account, 
 
 func (r *Repository) UnwrittenBytes(ctx context.Context, account, upload protocol.ID) (int64, error) {
 	var remaining int64
-	err := r.db.QueryRowContext(ctx, `SELECT expected_bytes-coalesce((SELECT sum(byte_count) FROM chunks WHERE account_id=? AND upload_id=?),0) FROM uploads WHERE account_id=? AND id=?`, account, upload, account, upload).Scan(&remaining)
+	err := r.read.QueryRowContext(ctx, `SELECT expected_bytes-coalesce((SELECT sum(byte_count) FROM chunks WHERE account_id=? AND upload_id=?),0) FROM uploads WHERE account_id=? AND id=?`, account, upload, account, upload).Scan(&remaining)
 	return remaining, err
 }

@@ -18,7 +18,7 @@ type UserSummary struct {
 }
 
 func (r *Repository) Users(ctx context.Context) ([]UserSummary, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT recovery_kind,id,username,state,disabled,temporary_expires_at,(SELECT coalesce(sum(total_bytes),0) FROM versions WHERE account_id=accounts.id) FROM accounts WHERE role='user' ORDER BY created_at,id`)
+	rows, err := r.read.QueryContext(ctx, `SELECT recovery_kind,id,username,state,disabled,temporary_expires_at,(SELECT coalesce(sum(total_bytes),0) FROM versions WHERE account_id=accounts.id) FROM accounts WHERE role='user' ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}

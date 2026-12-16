@@ -13,7 +13,7 @@ import (
 func (r *Repository) Vault(ctx context.Context, account protocol.ID) (vault.Envelope, error) {
 	var body []byte
 	var e vault.Envelope
-	err := r.db.QueryRowContext(ctx, `SELECT envelope FROM vault_envelopes WHERE account_id=?`, account).Scan(&body)
+	err := r.read.QueryRowContext(ctx, `SELECT envelope FROM vault_envelopes WHERE account_id=?`, account).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, api.Error{Code: api.NotFound, Message: "No vault exists for this account"}
 	}
@@ -52,7 +52,7 @@ func (r *Repository) PutVault(ctx context.Context, account protocol.ID, e vault.
 func (r *Repository) PrivateCatalog(ctx context.Context, account protocol.ID, e *api.CatalogEntry) error {
 	var body []byte
 	if e.Kind == api.Directory {
-		err := r.db.QueryRowContext(ctx, `SELECT envelope FROM private_directories WHERE account_id=? AND id=?`, account, e.ID).Scan(&body)
+		err := r.read.QueryRowContext(ctx, `SELECT envelope FROM private_directories WHERE account_id=? AND id=?`, account, e.ID).Scan(&body)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
