@@ -169,7 +169,7 @@ func TestFailedTaskOutcomeReachesTheLog(t *testing.T) {
 	}
 	got := string(data)
 	// Which waiting or failed state a missing source maps to is the queue's concern.
-	if !strings.Contains(got, ` task=1 batch=1 kind=upload private=false size=0 path=`+missing+` state=`) || !strings.Contains(got, " attempt=1 ") || !strings.Contains(got, "no such file or directory") {
+	if !strings.Contains(got, ` task=1 batch=1 kind=upload private=false size=0 path=`+missing+` state=`) || !strings.Contains(got, " attempt=1 ") || !strings.Contains(got, `error_types="*fs.PathError`) {
 		t.Fatalf("outcome missing:\n%s", got)
 	}
 	if strings.Contains(got, "memory-session") {

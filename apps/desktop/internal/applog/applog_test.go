@@ -52,6 +52,7 @@ func TestRotationBoundsSize(t *testing.T) {
 		log.Log("info", "entry", "n", i, "padding", strings.Repeat("x", 40))
 	}
 	log.Log("info", "oversized", "padding", strings.Repeat("y", 2*limit))
+	log.Close() // Windows lists an open file with a stale size
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
