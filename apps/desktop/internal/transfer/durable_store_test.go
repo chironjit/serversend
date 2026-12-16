@@ -318,7 +318,7 @@ func TestSecondQueueInitializationCannotRecoverActiveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.close()
 	scope := protocol.Scope{ServerID: "11111111111111111111111111111111", AccountID: "22222222222222222222222222222222"}
 	if _, err := store.create(t.Context(), scope, "owned", []durableTask{{Kind: "upload", Name: "file", Payload: durablePayload{Path: "file"}}}); err != nil {
 		t.Fatal(err)

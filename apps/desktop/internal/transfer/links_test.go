@@ -94,7 +94,7 @@ func TestDurableFolderUploadStoresLinksAndSummarisesSkips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.close()
 	batch, err := store.create(t.Context(), scope, "tree", []durableTask{{Kind: "scan_upload", Name: "tree", Payload: durablePayload{Path: tree}}})
 	if err != nil {
 		t.Fatal(err)

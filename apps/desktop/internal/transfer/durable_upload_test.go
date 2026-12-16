@@ -163,7 +163,7 @@ func TestDurableUploadSurvivesProcessKill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer store.db.Close()
+		defer store.close()
 		c := durableFixtureClient(t, os.Getenv("SERVERSEND_UPLOAD_TEST_ORIGIN"), os.Getenv("SERVERSEND_UPLOAD_TEST_PIN"))
 		session, _ := c.Account()
 		task, err := store.claim(t.Context(), protocol.Scope{ServerID: session.ServerID, AccountID: session.AccountID})
@@ -193,7 +193,7 @@ func TestDurableUploadSurvivesProcessKill(t *testing.T) {
 	if _, err = store.create(t.Context(), scope, "durable selection", []durableTask{{Kind: "upload", Name: "source", Total: int64(len(expected)), Payload: durablePayload{Path: source}}}); err != nil {
 		t.Fatal(err)
 	}
-	store.db.Close()
+	store.close()
 	fixture := &durableUploadFixture{puts: map[int64]int{}, blockSecond: true, blocked: make(chan struct{})}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(fixture.handler))
 	server.EnableHTTP2 = true
@@ -227,7 +227,7 @@ func TestDurableUploadSurvivesProcessKill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.close()
 	task, err := store.claim(t.Context(), scope)
 	if err != nil {
 		t.Fatal(err)
@@ -290,12 +290,12 @@ func TestDurableControlsAndScopeSurviveReopen(t *testing.T) {
 	if err = store.control(t.Context(), scope, batch, true, "pause"); err != nil {
 		t.Fatal(err)
 	}
-	store.db.Close()
+	store.close()
 	store, err = openDurable(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.close()
 	items, err = store.items(t.Context(), scope)
 	if err != nil {
 		t.Fatal(err)
@@ -414,12 +414,12 @@ func TestDurableFolderScanReenumeratesWithoutDuplicatingCompletedWork(t *testing
 	if _, err = store.db.ExecContext(t.Context(), `UPDATE transfer_tasks SET state='done' WHERE id=?`, completed); err != nil {
 		t.Fatal(err)
 	}
-	store.db.Close()
+	store.close()
 	store, err = openDurable(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.close()
 	task, err = store.claim(t.Context(), scope)
 	if err != nil {
 		t.Fatal(err)

@@ -152,11 +152,11 @@ func TestDurableRestorePagesAndCompletedRestart(t *testing.T) {
 	if completedBefore < 10 {
 		t.Fatalf("insufficient completed restart fixture: %d", completedBefore)
 	}
-	if err := store.db.Close(); err != nil {
+	if err := store.close(); err != nil {
 		t.Fatal(err)
 	}
 	q, store = durableRestoreQueue(t, config)
-	defer store.db.Close()
+	defer store.close()
 	durableRestoreDrain(t, q, c)
 	var total, done int
 	if err := store.db.QueryRow(`SELECT count(*),sum(state='done') FROM transfer_tasks WHERE batch_id=?`, batch).Scan(&total, &done); err != nil {
@@ -229,11 +229,11 @@ func TestDurableInterruptedDownloadResumesAfterRestart(t *testing.T) {
 	if _, err := os.Stat(destination); !os.IsNotExist(err) {
 		t.Fatal("interrupted download published")
 	}
-	if err := store.db.Close(); err != nil {
+	if err := store.close(); err != nil {
 		t.Fatal(err)
 	}
 	q, store = durableRestoreQueue(t, config)
-	defer store.db.Close()
+	defer store.close()
 	durableRestoreDrain(t, q, c)
 	var state string
 	if err := store.db.QueryRow(`SELECT state FROM transfer_tasks WHERE batch_id=?`, batch).Scan(&state); err != nil {
@@ -283,11 +283,11 @@ func TestDurableRestoreReconcilesPublicationBeforeTaskAcknowledgement(t *testing
 			if err := os.WriteFile(destination, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.db.Close(); err != nil {
+			if err := store.close(); err != nil {
 				t.Fatal(err)
 			}
 			q, store := durableRestoreQueue(t, config)
-			defer store.db.Close()
+			defer store.close()
 			durableRestoreDrain(t, q, c)
 			var state string
 			if err := store.db.QueryRow(`SELECT state FROM transfer_tasks WHERE batch_id=?`, batch).Scan(&state); err != nil {

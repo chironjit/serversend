@@ -140,7 +140,7 @@ func TestFailedTaskOutcomeReachesTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.close()
 	fixture := &durableUploadFixture{puts: map[int64]int{}}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(fixture.handler))
 	server.EnableHTTP2 = true
